@@ -1,281 +1,274 @@
-# Runtime Constraints & Prohibitions
-> These are HARD RULES. Violating them will cause the strategy generation or execution to FAIL.
+# Runtime Constraints & Prohibitions — MSF 1.1
+> These are HARD RULES. Some are enforced (the validator rejects the code, or the engine raises `EngineError` and the backtest fails). The rest are not enforced and fail **only in live** — which is worse. Each rule says which.
 
 ## 1. Strictly Prohibited Code Patterns
 
-### NO Markdown in `strategy_code`
-The `strategy_code` field in the JSON response must contain **PURE PYTHON CODE**.
-- **FORBIDDEN**: Wrapping code in backticks (e.g., ` ```python ... ``` `).
-- **FORBIDDEN**: Wrapping code in triple quotes (e.g., `""" ... """`).
-- **CORRECT**: Return the raw stringified Python code directly.
+### Pure Python, complete
+- The code you load into the app (`editor_load_code`, a deploy) is **pure Python**: no Markdown fences (` ```python `), no wrapping triple quotes.
+- **FORBIDDEN**: placeholders — `...`, `pass`, `# implementation here`, `# imports here`. Leaving `strategy_parameters` empty or incomplete.
+- **REQUIRED**: every function and variable fully defined.
 
-### NO Placeholders
-The AI must generate **COMPLETE, EXECUTABLE CODE**.
-- **FORBIDDEN**: Using `...`, `pass`, `# implementation here`, or `# imports here`.
-- **FORBIDDEN**: Leaving `strategy_parameters` empty or incomplete.
-- **REQUIRED**: Every function and variable must be fully defined.
+### No interactive functions
+The strategy runs headless.
+- **FORBIDDEN**: `input()`, `print()`, `plt.show()`, `fig.show()`. Charts come from the returned visualization dict.
 
-### NO Interactive Functions
-The strategy runs in a headless backend.
-- **FORBIDDEN**: `input()`, `print()` (use `engine.custom` dict for debug state).
-- **FORBIDDEN**: `plt.show()`, `fig.show()` (charts rendered by frontend using returned data).
+### No clock, no randomness (validator: F6, F7)
+- **FORBIDDEN**: `time.time`, `time.monotonic`, `time.perf_counter`, `time.process_time` and their `_ns` versions; `time.localtime()`, `time.gmtime()`, `time.ctime()` without an argument; any `now()`, `utcnow()`, `today()` (`datetime.now()`, `date.today()`, `pd.Timestamp.now()`); `pd.Timestamp("now")`, `np.datetime64("now")`.
+- **FORBIDDEN**: the `random` and `secrets` modules and `numpy.random` / `np.random.*` — also with a seed.
+- **Why**: they depend on when and how many times the strategy runs, not on the data. The backtest cannot reproduce them.
+- **ALLOWED**: converting a bar's `open_time` to a date (UTC). Time logic counts bars or reads the closed bar's time.
+
+### No mutable module globals
+- **FORBIDDEN**: a module-level list, dict or counter that `trading_strategy` modifies. In live the module lives between runs, so the result would depend on how many times it ran. Cross-run state goes in `engine.persist`. (Not enforced.)
 
 ---
 
 ## 2. Structural Constraints
 
-### Global Scope
-- `strategy_parameters`, `strategy_options`, `auxiliary_datasets`, and `warmup_spec` **MUST** be defined at the **MODULE LEVEL** (top of file).
+### Global scope
+- `msf_version`, `strategy_parameters`, `strategy_options`, `auxiliary_datasets` and `warmup_spec` **MUST** be at **module level**, in that order, after the imports.
 - **DO NOT** define them inside `trading_strategy` or any other function.
-- Capital configuration arrives via the `capital_cfg` argument of `trading_strategy(...)` — it is injected by the runtime, not declared at module level.
+- Capital configuration arrives via the `capital_cfg` argument — injected by the runtime, never declared.
+
+### msf_version
+- **REQUIRED**: `msf_version = "1.1"` right after the imports.
+- With `"1.1"` declared, the backtest **refuses** a strategy whose row loop it cannot re-run: the loop must be a `for` over the rows whose body calls `engine.on_bar(bar=..., time=...)` as its own statement (not inside an `if`).
 
 ### Imports
-- **REQUIRED**: `import pandas_ta as ta`.
+- **REQUIRED**: `import pandas_ta as ta` when any convergent indicator is used.
 - **ALLOWED (always)**: `pandas`, `numpy`, `math`, `datetime`, `typing`.
 - **ALLOWED (only when used)**: `talipp`, `talipp.indicators`, `talipp.indicators.<Name>` (e.g. `talipp.indicators.SuperTrend`), `talipp.ohlcv`.
-- **PROHIBITED**: `sklearn`, `tensorflow`, `torch`, `ccxt`, `requests` (unless explicitly requested and verified as installed).
+- **PROHIBITED**: `sklearn`, `tensorflow`, `torch`, `ccxt`, `requests`, `random`, `secrets`, `if __name__`, `while True`.
 
-### Parameter Naming
-- **DO NOT** use generic keys like `"source"` if multiple indicators are used.
+### Parameter naming
+- **DO NOT** use a generic `"source"` key if multiple indicators take a source.
 - **USE**: `"rsi_source"`, `"ma_source"`, `"atr_source"`.
-- **MATCH**: The key in `strategy_parameters` **MUST MATCH** the key in `strategy_options`.
+- **MATCH**: every key in `strategy_options` exists in `strategy_parameters`.
+- **ONLY scalars** in `strategy_parameters` (`int`, `float`, `bool`, `str`): in live a list or dict becomes text.
 
 ### auxiliary_datasets
-- **REQUIRED**: declare `auxiliary_datasets: Dict[str, str]` at module level. Use `{}` if the strategy needs none.
-- **FORBIDDEN**: hardcoding symbols or timeframes inside the strategy. The user picks the data via the UI; the strategy operates on whatever the runtime injects.
-- **REQUIRED**: keys in `warmup_spec["auxiliary"]` must be a subset of the keys declared in `auxiliary_datasets`.
+- **REQUIRED**: `auxiliary_datasets: Dict[str, str]` at module level. `{}` if none.
+- **AT MOST 3** (validator: F8 — rejected before the user can pick a dataset).
+- **FORBIDDEN**: hardcoding symbols or timeframes. The user picks the data in the UI.
+- **REQUIRED**: keys in `warmup_spec["auxiliary"]` are a subset of `auxiliary_datasets`.
+- An auxiliary is always of the strategy's own exchange and market; the app refuses a run that mixes them.
+
+### warmup_spec
+- **EXACTLY four top-level keys**: `simple_windows`, `wilder_lengths`, `epsilon`, `auxiliary`. Do not invent others.
+- Lists hold **parameter names**. A lone literal number in `wilder_lengths` raises at live start-up; elsewhere unknown entries are silently ignored. Rules for each list: `mindstrat://msf/canon` §1.6.
+- **`"epsilon": 1e-8`** in the primary and in each entry of `auxiliary` (an auxiliary does not inherit it). A look-back written as a number (`c[i-3]`) needs its own parameter in `simple_windows`. `warmup_bars` at most 1,489 (futures) / 989 (spot), or the strategy does not start in live; when 1e-8 does not fit, 1e-6, then 0.001 only as §1.6 allows.
 
 ---
 
 ## 3. Data & Execution
 
-### NaN Handling
-- Indicators (like RSI, SMA) introduce `NaN` values at the start of the DataFrame.
-- talipp output_values may contain `None` during warmup (handle via the padding pattern + `np.nan` substitution — see Section 5).
-- **REQUIREMENT**: logic must handle `NaN` safely (e.g., `np.nan_to_num`, or skipping initial bars).
-- **Standard**: Loop starts at `range(1, len(data))`. Code must handle NaN on its own: `warmup_spec` is live-only metadata and the backtest never reads it, so nothing trims the leading bars for you.
+### NaN handling
+- Indicators produce `NaN` at the start. talipp `output_values` hold `None` during warmup (handle them with the padding pattern and `np.nan`).
+- **REQUIRED**: logic handles NaN safely — skip initial bars or guard with `np.isnan`. `warmup_spec` is live-only and the backtest never reads it, so nothing trims the leading bars for you.
+- `volume` may be NaN in some sources; guard it before arithmetic.
 
-### Array Lengths
-- When creating boolean masks (e.g., `buy_sig = ...`), the result may be shorter.
-- **CRITICAL**: If logic requires `arr[i-1]`, ensure `i >= 1`.
-- **CRITICAL**: `pandas_ta` returns Series with same index as input. Converting to numpy (`.values`) keeps the length.
-- **CRITICAL**: every series in `visualization_data` must have the same length as the primary `data` DataFrame. Auxiliary-derived overlays must be projected onto the primary timeline (via `searchsorted`) before being returned.
-- **CRITICAL**: talipp arrays MUST go through the padding pattern (Section 5.3) — they don't naturally have length `n`.
+### Array lengths
+- If logic reads `arr[i-1]`, ensure `i >= 1` (the loop starts at `range(1, n)`); `arr[i-2]` needs `i >= 2`.
+- pandas-ta returns a Series with the input's index: `.to_numpy()` keeps the length.
+- **CRITICAL**: every series in the visualization dict has the length of `data`. Auxiliary-derived overlays must be projected onto the primary timeline (aligned by close, §7) before being returned.
+- **CRITICAL**: talipp arrays MUST go through the padding pattern (§5).
 
-### Function Signature
-- `trading_strategy` **MUST** accept exactly five parameters in this order: `data, data_aux, params, capital_cfg, engine`.
-- The 5th parameter **MUST** be named `engine`. The runtime auto-detects an MSF strategy by inspecting parameter names.
-- **WRONG signatures** (these will be rejected):
-  - `def trading_strategy(data, params, capital_cfg, engine)` — only 4 params; rejected (5 required, `data_aux` is the 2nd).
-  - `def trading_strategy(data, data_aux, params, capital_cfg, eng)` — 5th param must be named exactly `engine`.
+### Function signature
+- `trading_strategy` **MUST** take exactly five parameters in this order: `data, data_aux, params, capital_cfg, engine`. The fifth **MUST** be named `engine` — the runtime detects MSF by it.
+- **WRONG**: `def trading_strategy(data, params, capital_cfg, engine)` (four parameters); `def trading_strategy(data, data_aux, params, capital_cfg, eng)` (fifth not named `engine`).
 
-### Return Type
-- `trading_strategy` **MUST** return a single `Dict[str, Any]` — the `visualization_data`.
-- **NOT** a tuple. **NOT** a list of trades. **NOT** a state dict.
-- Returning anything else will crash the runner.
+### Return type
+- **MUST** return a single `Dict[str, Any]` — the visualization dict. Not a tuple, not a trade list, not a state dict.
+
+### Time units
+- `open_time` is in **seconds** in the backtest and **milliseconds** in live. Pass it to `on_bar` as is; derive intervals from the data (`t[1] - t[0]`); detect the unit from the value. Never hardcode `3600` or `3_600_000`.
 
 ---
 
 ## 4. Engine Constraints
 
-### on_bar() is MANDATORY
-- `engine.on_bar(bar=(o, h, l, c), time=t)` **MUST** be called before any buy/sell/close on each bar.
-- Calling buy/sell/close without a prior `on_bar()` raises `EngineError("on_bar() must be called before any action.")`.
-- It must be the **FIRST** engine call of every loop iteration, **unconditionally**. Do NOT gate it behind an `if` (e.g. `if hasattr(engine, "on_bar"):`) or place any `buy/sell/close` before it — a branch that skips `on_bar` raises at the next action.
+### on_bar() is MANDATORY, first and unconditional
+- `engine.on_bar(bar=(o, h, l, c), time=t)` **MUST** be the **first** statement of every loop iteration, **unconditionally**, as its own statement. Not behind an `if` (`if hasattr(engine, "on_bar"):`), not after any other engine call.
+- Any action without a prior `on_bar()` raises `EngineError("on_bar() must be called before any action.")`. A loop where `on_bar` is not its own statement cannot be re-run by the backtest (§2).
 
-### NO manual profit calculation
-- **FORBIDDEN**: `profit = (fill - entry) * size` — the engine calculates PnL.
-- **FORBIDDEN**: `trades.append({...})` — the engine records fills internally.
-- **FORBIDDEN**: Building a trades list — the runtime extracts trades from the engine.
+### NO manual profit, position or size tracking
+- **FORBIDDEN**: `profit = (fill - entry) * size`, `trades.append({...})`, building a trade list — the engine records everything.
+- **FORBIDDEN**: `position = "long"` / `position = None` — use `engine.is_flat` / `is_long` / `is_short`.
+- **FORBIDDEN**: `size = order_val / price` — the engine sizes from `capital_cfg`; pass `size=` only to deliberately override it.
 
-### NO manual position tracking
-- **FORBIDDEN**: `position = "long"` / `position = None` — use `engine.buy()` / `engine.close()`.
-- **FORBIDDEN**: `size = order_val / price` — the engine auto-sizes from `capital_cfg`.
-- **USE**: `engine.is_flat`, `engine.is_long`, `engine.is_short` for position checks.
-
-### NO manual state management (use `engine.persist` and `engine.custom`)
-- **FORBIDDEN**: `state = {"position_side": ...}` — the engine manages all state.
-- **FORBIDDEN**: Reading or writing a `state` argument — does not exist.
-- **USE**: `engine.persist(key, factory)` for state that should survive across live ticks (talipp objects, custom counters, trackers). The same instance is returned across ticks in live; fresh per call in backtest.
-- **USE**: `engine.custom[key]` directly for ad-hoc reads/writes (it's the underlying dict that `persist` manages).
+### Facts from the engine, state in persist
+- **Trading facts** (open lots, number of entries, time of the last entry, whether TP1 filled, capital spent) are **read from `engine.entries` and `engine.orders`** in every run. **FORBIDDEN**: copying them into `persist` — the copy drifts every time an order is not executed. (Not enforced.)
+- **Strategy state** (talipp objects, a calendar, a cooldown the strategy decided) goes in `engine.persist(key, factory)`, each accumulation behind a `last_t` timestamp guard. Locals reset every run.
+- **FORBIDDEN**: a `state` argument (it does not exist), `engine._fills`, `engine._bar`, `engine._is_live`, the `engine.consecutive_wins` / `consecutive_losses` attributes.
+- **Record fields that may be absent**: `orden`, `orden_tipo` and `gap` exist only on book-order records in live — read them with `r.get("orden")`. The app's backtest writes them on every record (as None), so `r["orden"]` passes the backtest and raises `KeyError` in live (safe mode). (Not enforced.)
 
 ### Reserved keys in `engine.custom`
-- `engine.custom["consecutive_losses"]` and `engine.custom["consecutive_wins"]` are **framework-managed reserved keys**. The strategy READS them for risk gates; **NEVER WRITES**. Canonical streak-sizing pattern (backtest field vs live custom key): `msf_canon §6` ("Sizing by losing/winning streak").
-- In backtest they reflect `_complete_trade` outcomes (replay-based).
-- In live they reflect REAL exchange closures (deploy-cumulative; injected by the live motor before each tick).
-- Writing to them is silently overwritten (in backtest by `_complete_trade` on next close, in live by the per-tick sync). Don't rely on writes.
+- `engine.custom["consecutive_losses"]` and `["consecutive_wins"]` are **framework-managed**. READ them with `.get(key, 0)` (in the backtest they appear only after the first closed trade); **NEVER WRITE** or reuse those names.
+- In live they reflect real results since the deploy.
+- A streak brake blocks **new entries only** — never a `continue` that also skips exits and book requests.
 
-### Direction changes require explicit close
-- **FORBIDDEN**: `engine.buy()` while short — raises `EngineError`. Close first.
-- **FORBIDDEN**: `engine.sell()` while long — raises `EngineError`. Close first.
-- **ALLOWED**: `engine.buy()` while long — pyramids (adds a leg). Same for `engine.sell()` while short.
+### Direction changes
+- **FORBIDDEN**: `engine.buy()` while short / `engine.sell()` while long — `EngineError` in the backtest, `opposite_position` + safe mode in live. Close first, or use a stop-and-reverse in the book.
+- **ALLOWED**: `buy()` while long / `sell()` while short — a pyramid.
+- A trigger entry left armed on the opposite side is the same error when it fires: **cancel it when the position opens**.
 
 ### The two channels (THE parity rule)
-MSF has exactly two places code runs, with different time resolution:
-- **Channel 1 — the engine (`engine.set_exit(...)`):** the ONLY place with intra-bar precision. "Price touches a level *inside* the bar" events — TP, SL, trailing — go here. Live resolves them on every tick. Backtest replays each chart bar at a finer timeframe (mapped, NOT 1m — 1h→15m, 4h→1h, 1d→4h; only 1m/3m/5m replay at 1m), and that replay is **off by default**: with it off, a bar whose range spans both the TP and the SL is booked worst-case-first — as the stop. The level is identical in both engines; the resolution of a tie is not. See `msf_canon §7.9`.
-- **Channel 2 — the strategy's `for i in range(1, n)` loop:** chart-bar granularity, NO intrabar. Every decision the strategy makes itself uses the **CLOSED bar `[i-1]`**.
+- **Channel 1 — the order book:** the ONLY place with intra-bar precision. Every "when the price reaches a level" — TP, SL, trailing, a partial at a level, a TP per lot, a breakout or dip entry, a pyramid at a level — is a conditional `close(...)`, a trigger `buy`/`sell(when=…)` or `set_exit`. Live evaluates it against every tick; the backtest against the replayed sub-bars (intrabar off by default: a bar spanning both TP and SL is booked as the stop; see `msf_canon §2.10`).
+- **Channel 2 — market orders the loop decides:** chart-bar granularity, decided on the **closed bar `[i-1]`**.
 
-**The hard rule:** NEVER read the current bar's high/low/close (`h[i]`/`l[i]`/`c[i]`) for a decision, level, or exit. In backtest `[i]` is the bar's full (eventual) high/low — look-ahead; in live it's the forming bar per-tick → the two diverge. The only safe current-bar reads are `o[i]` (open = the fill price, `engine._bar[0]`) and `engine.avg_cost`. Current-bar `h[i]/l[i]/c[i]` are legal ONLY inside a feed (`engine.on_bar(...)`, `OHLCV(...)`). Generalizes beyond trailing: anchoring (`entry=c[i]`), manual TP/SL, manual partial — all the same bug.
+**The hard rule:** NEVER read the current bar's `h[i]`/`l[i]`/`c[i]` for a decision, a level, or an exit. In the backtest `[i]` is the bar's finished values — look-ahead; in live it is the forming bar, different in each run. The safe current-bar reads are `o[i]` and the engine (`avg_cost`, `qty`, `entries`, `orders`). Current-bar `h[i]/l[i]/c[i]` are legal ONLY inside a feed (`engine.on_bar(...)`, `OHLCV(...)`).
 
-### TP/SL are engine-managed (with intra-bar hook)
-- **FORBIDDEN**: manual `if c[i] > tp` / `if l[i] <= sl` checks inside the bar loop FOR FULL-CLOSE TP/SL. The engine evaluates TP/SL via `on_bar()` and via the `set_exit()` intra-bar hook.
-- **ALLOWED EXCEPTION**: manual partial-close detection on the **CLOSED bar** — `if h[i-1] >= avg_cost * (1+tp1_pct)` (the engine's TP fires a FULL close, not partial — manual detection is the only way for partials). Use `[i-1]`, **NEVER** the current bar `h[i]` (that's the forming bar → look-ahead).
-- **USE**: `engine.set_exit(tp=..., sl=..., trailing=...)` to configure levels.
-- TP/SL/trailing reset automatically when the position goes flat.
-- TP/SL has priority over signal exits (checked first inside `on_bar` and inside `set_exit`).
+### Price-dependent logic goes in the book
+- **FORBIDDEN**: hand-written `if c[i] > tp` / `if l[i] <= sl` exits, a peak-ratcheting manual trailing, a market partial when `h[i-1]` passed a level, a market entry the bar after a breakout. They act a bar late in both engines and at another price, and they bypass the intrabar replay. (Not enforced.)
+- **USE**: `engine.close(tp=…/tp_pct=…, sl=…/sl_pct=…, trailing=…/trailing_pct=…, size_pct=…, lot=…, signal=…)`, `engine.buy/sell(when=engine.above(x) | engine.below(x), signal=…)`, `engine.modify(...)`, `engine.set_exit(...)`.
+- **Anchor** levels to `engine.avg_cost`, to a `_pct` (computed by the engine from the entry price), or to a lot's `price` in `engine.entries`. **FORBIDDEN**: `entry = c[i]`.
+- **AFTER the entry**: `set_exit` and conditional `close(...)` while flat are ignored. Ask for them once the position exists — in 1.1 the strategy runs on the entry's tick, so they are armed there.
+- In 1.1 `set_exit` **never closes the position inside the call**; there is nothing to re-check after it.
 
-### `set_exit` intra-bar hook (CRITICAL)
-- `engine.set_exit(tp/sl/trailing)` immediately fires `_check_tp_sl` against the current bar's H/L. If the bar already crossed the level, the engine **auto-closes the position inside `set_exit`**.
-- **REQUIRED**: any engine action AFTER a `set_exit` must re-check `engine.is_long` / `engine.is_short`. Otherwise `EngineError("Cannot close: no open position.")` will fire when you try to act on the (now flat) position.
+### Book requests: what raises `EngineError`
+| Call | Raises when |
+|---|---|
+| `close(...)` with a condition | `price=` given; `size` and `size_pct` together; a price and its `_pct` together; `lot` and `after` together; a non-positive / NaN / infinite value; `size_pct` outside (0, 100]; a non-integer `lot` or `after` (a bool too); `after=` without a condition; `bar=` with a condition; `signal` empty or `"CLOSE"` |
+| `buy` / `sell(when=…)` | `price=` given; a `when` not built by `engine.above` / `engine.below`; a non-positive `size`; `with_position` or `rearm` without `when`; `when` and `bar=` together; `signal` empty, `"BUY"` or `"SELL"` |
+| `modify(...)` | not exactly one of `tp`, `sl`, `sl_at`; an empty name or `when_filled`; `sl_at` other than `"entry"` / `"avg"` |
+| market `close()` | while flat; `lot=` of an entry that is not open; a size larger than what is open |
+| `bar=` | an open that is not an integer; with `when=` or a condition; on a tradable row, a candle not closed yet or not of that auxiliary |
 
-### Entry/exit level anchoring (no intra-bar look-ahead)
-- **FORBIDDEN**: anchoring TP/SL/trailing to the current bar's `c[i]` / `h[i]` / `l[i]`, or to a precomputed `entry = c[i]`. In live the bar is still forming when the loop acts — `c[i]` does not exist yet; in backtest it is the bar's known final close → silent look-ahead that diverges live.
-- **REQUIRED**: anchor every TP/SL/trailing level to `engine.avg_cost` (read AFTER `buy()`/`sell()`). Gate entry/exit conditions on `[i-1]` (closed-bar) values, never `[i]`. See `msf_canon §7.7`.
+These raise on **any** bar, warmup included, so they show in the backtest before live. Ignored without error: a conditional close asked while flat, with a lot not open, or with `after=None` / an `after` of an entry that did not execute.
 
-### Manual trailing/exits are PROHIBITED — use `engine.set_exit`
-- **FORBIDDEN**: a hand-rolled trailing/stop that ratchets a peak and exits off the current bar's OHLC, e.g. `peak = max(peak, h[i]); if c[i] <= peak * (1 - trail): engine.close(...)`. Backtest evaluates it once per chart bar; live re-runs the loop per tick → they diverge. It also **bypasses the intrabar replay** (only `set_exit` exits go through `_check_tp_sl`), so intrabar simulation has no effect on it.
-- **REQUIRED**: `engine.set_exit(trailing=engine.avg_cost * trail_pct)` (or `tp=`/`sl=`). The engine handles trailing per tick in live and via intrabar replay in backtest → 1:1. See `msf_canon §7.7`.
+### Orders that survive being asked again (not enforced)
+- **Constant `signal` strings.** A `signal` built from a changing value is a new order every time it changes.
+- **Book orders asked on every run** — same request = no-op, different request = replacement. **FORBIDDEN**: cancelling and re-asking the same order every run; clearing and reseeding a trailing every run.
+- **`modify` after the order it moves**, in the same run.
+- **Market-order management** (signal exit, partial, pyramid at market) guarded by "the last executed operation belongs to an earlier bar" (`msf_canon §5.7`).
 
-### Engine API surface — allowlist & non-existent attributes
-- `buy`/`sell`/`close` accept **only** `price`, `size`, `signal`. A `size_fraction`/`fraction`/`pct` kwarg raises `TypeError` — size down with `engine.buy(size=base*frac)`.
-- **DOES NOT EXIST** (do not invent): `engine.closed_trades`, `engine.closed_trades_count`, `engine.n_trades` → use `engine.get_trades()`, and only to report — it is **backtest-only** (in live the completed-trade list is emptied every tick, so any gate that counts past trades never fires). Count closures into `engine.persist`, or read `engine.custom["consecutive_losses"] / ["consecutive_wins"]`; `trade["pnl_pct"]` → `trade["pnl"]`; `fill["side"]` → `fill["type"]`. Hallucinated attributes read via `getattr(..., default)` fail **silently** (the feature dies without error) — see `msf_canon §6` for the full schema + denylist.
+### Engine API surface — allowlist
+- Actions: `on_bar`, `buy`, `sell`, `close`, `set_exit`, `modify`, `cancel`, `above`, `below`, `persist`, and `get_trades()` (backtest-only, never for a decision). Reads: `entries`, `orders`, `is_flat`, `is_long`, `is_short`, `side`, `qty`, `avg_cost`, `last_fill_price`, `bars_in_trade`, `equity`, `is_warming_up`, `custom`.
+- **DOES NOT EXIST**: `engine.closed_trades`, `closed_trades_count`, `n_trades`, `last_executed()`, `trade_records()`; `size_fraction=` / `fraction=` / `pct=` kwargs; `trade["pnl_pct"]`; `fill["side"]`. A hallucinated attribute read through `getattr(..., default)` fails **silently**. Full surface: `msf_canon §0`.
 
-### Price validation
-- If `price` is specified in buy/sell/close, it must be within the bar's `[low, high]` range.
-- If `price` is omitted (`None`), the bar's open price is used.
+### Market-order price
+- **Do not pass `price=`** to `buy`/`sell`/`close` at market: the backtest fills at it, live ignores it. Without it, the order books at the price of the tick it leaves on (the open of bar `i` for a decision on `[i-1]`).
 
 ---
 
 ## 5. Talipp Constraints
 
-### Module-level instantiation is FORBIDDEN
-- **PROHIBITED**: `_GLOBAL_ST = SuperTrend(atr_period=14, mult=3.0)` at module scope. The code validator rejects this.
-- **REQUIRED**: instantiate every talipp object inside `trading_strategy()` via `engine.persist`:
+### Module-level instantiation is FORBIDDEN (validator: F4)
+- **PROHIBITED**: `_GLOBAL_ST = SuperTrend(atr_period=14, mult=3.0)` at module scope, or a module-level loop/comprehension building talipp instances.
+- **REQUIRED**: instantiate inside `trading_strategy()` via `engine.persist`:
   ```python
   st = engine.persist("st_obj", factory=lambda: SuperTrend(atr_period=14, mult=3.0))
   ```
-- **Why**: the optimizer caches the strategy module across trials. A module-level talipp instance would carry state from previous trials, silently corrupting backtest results.
-- **PROHIBITED**: dict comprehensions or loops at module level that build talipp instances. Same reason.
-- **ALLOWED at module level**: `from talipp.indicators import SuperTrend` (import), `class MyST(SuperTrend): pass` (subclass), `def make_st(...): return SuperTrend(...)` (factory function — not called at module level).
+- **Why**: the optimizer caches the strategy module across trials; a module-level instance would carry state from earlier trials.
+- **ALLOWED at module level**: `from talipp.indicators import SuperTrend`, subclasses, factory functions that are not called there.
 
 ### State tracking dict
-- **REQUIRED**: pair every persisted talipp object with a state dict that tracks `last_t` for the add+update pattern:
+- **REQUIRED**: pair every persisted talipp object with a state dict tracking `last_t`:
   ```python
   st = engine.persist("st_obj", factory=lambda: SuperTrend(...))
   st_state = engine.persist("st_state", factory=lambda: {"last_t": -1})
   ```
 
-### `add()` vs `update()` semantics — CLOSED-BARS-ONLY rule
-- `add(value)`: appends a permanent value to talipp. Output_values grows by 1. Use for **closed bars** ONLY.
-- `update(value)`: replaces the last appended value. **PROHIBITED on the forming bar in live trading** — it corrupts path-dependent state (see §11 Forming-bar quarantine below). Reserved for niche use cases where the same closed bar's final OHLC needs correction (e.g., late kline event with revised final value).
-- **PROHIBITED anti-shape** (caused a live-divergence bug): feeding closed bars with `add()` and then calling `update(forming_bar)` to "include" the still-forming bar. This pushes the partial, per-tick OHLC of the forming bar into a path-dependent indicator (e.g. VWAP's cumulative sum, SuperTrend bands) → diverges live. The forming bar gets a `None` slot in the output array (`raw.append(None)`), and **never** an `add()` or `update()`.
-- `remove()`: undoes the last `add()`. Rarely needed.
-- **PROHIBITED**: calling `add()` for the same closed bar more than once. Causes duplicate state.
-- **PROHIBITED**: calling `update()` before any `add()`. Raises an error in talipp.
-- **PROHIBITED**: feeding the forming bar (last row of `data` in live) via either `add()` OR `update()`. The strategy must iterate up to `n_closed = n - 1`, never to `n`. See §11.
+### `add()` vs `update()` — CLOSED-BARS-ONLY
+- `add(value)`: appends a permanent value; `output_values` grows by 1. **Closed bars only.**
+- `update(value)`: replaces the last value. **PROHIBITED on the forming bar** — it makes path-dependent state depend on which ticks the strategy ran in (§11).
+- **PROHIBITED anti-shape**: feeding closed bars with `add()` and then `update(forming_bar)` to "include" the forming bar. The forming bar gets a `None` slot in the output, never an `add()` or `update()`.
+- **PROHIBITED**: `add()` for the same closed bar twice (duplicate state); `update()` before any `add()` (raises).
+- **PROHIBITED**: feeding the primary's last row. Feeding loops go up to `n_closed = n - 1`, never `n`.
 
-### `output_values` length aligned with `n_closed`, NOT `n`
-- talipp's `Indicator.add()` always appends one entry to `output_values` (the entry is `None` during warmup until enough history is in; once warmed up, it's the computed value). So at the talipp level `len(output_values) == len(input_values)`.
-- Since the strategy only feeds closed bars (§11), `len(output_values) == n_closed`. The mismatch with the `n` primary bars is **+1** (the forming bar at index `n-1` is intentionally excluded from the indicator).
-- Across many live ticks `output_values` accumulates via `engine.persist` and may grow past `n_closed`. The strategy must slice the latest `n_closed` entries and append a `None` for the forming bar slot:
+### `output_values` aligned with `n_closed`, NOT `n`
+- With closed bars only, `len(output_values) == n_closed` in the backtest; in live it accumulates across runs past that. Slice the latest `n_closed` and append a `None` for the forming slot:
   ```python
   raw = list(st.output_values)
   if len(raw) < n_closed:
       raw = [None] * (n_closed - len(raw)) + raw    # pad start
   else:
       raw = raw[-n_closed:]                          # slice end
-  raw.append(None)                                   # forming bar — indicator undefined
-  # raw now has length n; trend[n-1] / value[n-1] become NaN.
+  raw.append(None)                                   # forming bar — undefined
   ```
-- **PROHIBITED**: `raw = list(st.output_values)[-n:]` (no padding, no forming-bar slot). Passes backtest, breaks live OR contaminates signals.
+- **PROHIBITED**: `raw = list(st.output_values)[-n:]` (no padding, no forming slot). Passes the backtest, breaks or shifts signals in live.
 
 ### Window-slid guard
-- In live, if the rolling window slides past `last_t` (rare anomaly: container paused, WS gap, multi-bar recovery), the talipp object has stale internal state. The strategy should detect and reset using closed-bar slicing:
+- In live, if the window slid past `last_t` (container paused, feed gap, multi-bar recovery), the object holds stale state. Detect and reset:
   ```python
   if last_t > 0:
-      new_idx_check = int(np.searchsorted(tms[:n_closed], last_t, side="right"))
-      if new_idx_check == 0:
-          # last_t fell out of the window → reset the talipp object
+      if int(np.searchsorted(t[:n_closed], last_t, side="right")) == 0:
           engine.custom.pop("st_obj", None)
           engine.custom.pop("st_state", None)
           st = engine.persist("st_obj", factory=lambda: SuperTrend(...))
           st_state = engine.persist("st_state", factory=lambda: {"last_t": -1})
           last_t = -1
   ```
-- This is canonical defensive code; see the strategy template in the vector store (`Code_Template`) for the full integrated pattern.
+- It never triggers in the backtest; it is required for live. Full integrated pattern: `mindstrat://msf/template`.
+
+### talipp on an auxiliary
+- Same pattern, tracked with the auxiliary's `open_time`, but **feed every row**: `data_aux` holds only closed candles. Align the output to the primary by close (§7). Never mix primary and auxiliary bars in one object.
 
 ### Warmup of talipp Wilder-based indicators
-- talipp indicators that use Wilder smoothing (SuperTrend's ATR, talipp RSI, etc.) participate in `warmup_spec["wilder_lengths"]` the same way as their pandas-ta equivalents. The LIVE motor sizes its sliding window from this; the backtest ignores `warmup_spec` entirely and passes the full dataset.
-  ```python
-  warmup_spec = {
-      "simple_windows": [],
-      "wilder_lengths": ["atr_period"],  # covers BOTH pandas-ta ATR AND talipp SuperTrend ATR
-      "epsilon": 0.001,
-  }
-  ```
+- talipp RSI, ATR, etc. go in `warmup_spec["wilder_lengths"]` like their pandas-ta equivalents; SuperTrend's ATR goes repeated in a tuple (`("atr_period", "atr_period")`), because its trend state resets on each flip. A talipp indicator starts from the live window once and then adds closed bars, so the window decides where its state starts. Live sizes its window from it; the backtest ignores it.
 
 ---
 
 ## 6. Optimizer-Safe Code
 
-### FORBIDDEN: mutating the input `data` DataFrame
-- **PROHIBITED**: `data["RSI"] = ta.rsi(...)`, `data["EMA"] = ...`, or any `data[<column>] = <value>` assignment.
-- **Why**: the optimizer reuses the same `data` DataFrame — backed by `multiprocessing.shared_memory` — across every trial inside a worker. Assigning a new column forces pandas to reallocate the BlockManager out of the shared buffer; multiplied by N workers and M trials → RAM exhaustion before the first cycle completes. The strategy works in the strategy creator (which `.copy()`s `data` per run) and silently dies in the optimizer.
-- **REQUIRED**: compute every indicator into a LOCAL numpy array via `.to_numpy()`:
+### FORBIDDEN: mutating the input `data` DataFrame (validator: F5)
+- **PROHIBITED**: `data["RSI"] = ta.rsi(...)`, or any `data[<column>] = <value>`.
+- **Why**: the optimizer reuses one `data` DataFrame — backed by `multiprocessing.shared_memory` — across every trial in a worker. A new column reallocates the BlockManager out of the shared buffer; N workers × M trials → RAM exhaustion before the first cycle completes. It works in the Creator (which copies `data` per run) and silently dies in the optimizer.
+- **REQUIRED**: compute every indicator into a LOCAL numpy array:
   ```python
   rsi_arr = ta.rsi(data["close"], length=rsi_len).to_numpy()
-  atr_arr = ta.atr(data["high"], data["low"], data["close"], length=atr_len).to_numpy()
   adx_df  = ta.adx(data["high"], data["low"], data["close"], length=adx_len)
-  adx_col = next(c for c in adx_df.columns if c.startswith("ADX_"))
-  adx_arr = adx_df[adx_col].to_numpy()
+  adx_arr = adx_df[next(c for c in adx_df.columns if c.startswith("ADX_"))].to_numpy()
   ```
-- **ALLOWED**: reading OHLCV via `.values` (read-only view, free). Only the write path is forbidden:
-  ```python
-  o = data["open"].values          # OK — read-only view of shared buffer
-  h = data["high"].values          # OK
-  ```
-- This rule mirrors the talipp-module-level prohibition (§5): anything that pollutes shared state across trials is rejected.
+- **ALLOWED**: reading OHLCV via `.values` (a read-only view, free).
 
 ---
 
 ## 7. Auxiliary Datasets
 
 ### Read-only
-- **FORBIDDEN**: modifying any DataFrame in `data_aux`.
-- **FORBIDDEN**: merging / joining / reindexing auxiliaries with the primary `data`. That alters primary length and breaks visualization.
+- **FORBIDDEN**: modifying a DataFrame in `data_aux`; merging / joining / reindexing an auxiliary with `data` (it changes the primary's length and breaks the chart); interpolating between auxiliary bars.
 
-### No look-ahead
-- **REQUIRED**: align auxiliaries via `idx = np.searchsorted(aux_times, tms[i], side="right") - 1`.
-- **FORBIDDEN**: `side="left"`, or omitting the `-1`. Both can leak future information.
-- **REQUIRED**: handle `idx < 0` (no auxiliary data yet at the start of the period).
-- **FORBIDDEN**: interpolating between auxiliary bars. Use point-in-time values as-is.
+### What the strategy sees
+- `data_aux[key]` holds only the candles **closed up to the moment of the run**. Inside the row loop the backtest cuts it at each run; before the loop the code sees the full frame.
 
-### Essential auxiliaries must fail-explicit
-If an auxiliary is essential to the strategy's logic:
+### No look-ahead: align by CLOSE
+- **REQUIRED** for a decision on the closed bar `[i-1]`:
+  ```python
+  aux_close_t = aux_t + int(aux_t[1] - aux_t[0])                     # pre-loop
+  idx = int(np.searchsorted(aux_close_t, t[i], side="right")) - 1    # in the loop
+  ```
+- **FORBIDDEN**: aligning by the auxiliary's **open** time (`searchsorted(aux_open_t, t[i], "right") - 1`): the auxiliary candle that started before the primary bar may still be open — look-ahead in the backtest. Also `side="left"` or omitting the `-1`.
+- **REQUIRED**: handle `idx < 0` (no auxiliary candle closed yet).
+- **The last row** of `data_aux[key]` is the candle that just closed only on the forming bar: read it only under `i == n - 1` (written literally).
+- **One decision per auxiliary candle** uses `bar=(key, open_time)` and asks only for the candle that just closed (`msf_canon §8.4`).
+
+### Essential auxiliaries must fail explicitly
 ```python
 if "<key>" not in data_aux or data_aux["<key>"].empty:
     raise ValueError("This strategy requires <key>. Select an auxiliary dataset in the UI.")
 ```
-- **FORBIDDEN**: silently changing strategy logic when an essential auxiliary is missing.
+- **FORBIDDEN**: silently changing the logic when an essential auxiliary is missing.
 
 ### Vectorize auxiliary indicators pre-loop
-- **REQUIRED**: compute auxiliary pandas-ta indicators on the auxiliary DataFrame **before** the bar loop.
-- **REQUIRED**: extract resulting NumPy arrays (`.values`) before the loop.
-- **FORBIDDEN**: calling pandas_ta or pandas operations on auxiliaries inside the loop — orders of magnitude slower than NumPy indexing.
-- talipp objects can be applied to auxiliaries — same `engine.persist` + add+update pattern, with the auxiliary's `open_time` array for tracking instead of `tms`.
+- **REQUIRED**: compute auxiliary indicators on the auxiliary DataFrame **before** the row loop, and extract the numpy arrays there.
+- **FORBIDDEN**: pandas-ta or pandas operations on an auxiliary inside the loop — orders of magnitude slower than numpy indexing.
+
+### What the app refuses
+- More than 3 auxiliaries (validator F8); keys not declared in `auxiliary_datasets`; an auxiliary of another exchange or market than the primary (`aux.market_mismatch`).
 
 ---
 
 ## 8. Pandas-TA Output Handling
 
-- **REQUIRED**: Always convert result to DataFrame: `df = res.to_frame() if isinstance(res, pd.Series) else res`.
-- **REQUIRED**: Select multi-column outputs by position `.iloc[:, 0]` or by **prefix** (`next(c for c in df.columns if c.startswith("ADX_"))`), **NEVER** by full hardcoded column names. Names include the parameter and change when the user re-tunes.
+- **REQUIRED**: treat a result as a DataFrame when needed: `df = res.to_frame() if isinstance(res, pd.Series) else res`.
+- **REQUIRED**: select multi-column outputs by position (`.iloc[:, 0]`) or by **prefix** (`next(c for c in df.columns if c.startswith("ADX_"))`), **NEVER** by a full hardcoded name: names carry the parameters and change when the user re-tunes.
 
 ---
 
 ## 9. Library Decision Rule (CRITICAL)
 
-For each indicator the strategy uses, decide which engine handles it. Picking the wrong one is the most common source of strategies that pass backtest and break in live.
+For each indicator the strategy uses, decide which engine handles it. Picking the wrong one is the most common source of strategies that pass the backtest and break in live.
 
 ### pandas-ta inline (convergent indicators)
 Use when the indicator value at bar `t` is determined by a fixed window of past data, with no path dependency on bars BEFORE the window:
@@ -285,54 +278,51 @@ Use when the indicator value at bar `t` is determined by a fixed window of past 
 ### talipp + `engine.persist` (path-dependent indicators)
 Use when the indicator value at bar `t` depends on the entire history since session/series start. Sliding windows would corrupt these:
 
-**SuperTrend, ParabolicSAR, OBV, Accumulation/Distribution, Chaikin Oscillator, session VWAP, Heikin-Ashi, Renko, ZigZag, Ichimoku Senkou Span/Cloud.**
+**SuperTrend, ParabolicSAR, OBV, Accumulation/Distribution, session VWAP, Heikin-Ashi, Renko, ZigZag, KAMA, McGinleyDynamic, ChandeKrollStop, PivotsHL, SOBV, NVI, PVI, PVT.**
+
+Heikin-Ashi, Renko, NVI, PVI and PVT are not in talipp: they use the DIY persist recipe (`mindstrat://msf/examples` Example 6). A cumulative sum (NVI, PVI, PVT, OBV, AccuDist) never forgets where it started — live starts it at the window, the backtest at the history — so use it only relative to itself (vs its own average or its change), never against a fixed level.
+
+Also through talipp, but they converge — their memory is a fading or a finite one, which the window covers (`mindstrat://msf/canon` §1.6), and their levels can be used directly: Chaikin Oscillator, ForceIndex and KVO (EMAs of per-bar quantities: where a running total starts cancels out), EMV and Ichimoku (finite windows; pandas-ta's `ichimoku` reads future bars).
 
 ### Default error
-The most common mistake is using pandas-ta vectorized for path-dependent indicators (e.g., a hand-rolled SuperTrend in NumPy). The strategy will pass backtest (single-shot, full history) but **break in live** (sliding window resets state every tick). Always confirm via `search_msf_spec` or `search_talipp_reference` when unsure.
+The most common mistake is using pandas-ta vectorized for a path-dependent indicator (or a hand-rolled SuperTrend in NumPy). It passes the backtest (one pass, full history) but **breaks in live**, where the window slides and its start moves. When unsure, call `lookup_indicator(name)` — never decide from memory.
 
 ---
 
 ## 10. Commission & Slippage Model
 
-Commissions and slippage are configured in `capital_cfg` (injected by the runtime) and applied automatically by the engine:
+Configured in `capital_cfg` (injected by the runtime) and applied by the engine on every fill:
 
 ```python
 capital_cfg = {
-    "commission": 0.1,            # Commission value
-    "commission_type": "percent", # "percent" or "fixed"
-    "slippage_mode": "none",      # "none" | "fixed" | "volume" | "random"
-    "slippage_bps": 0.0,
-    "slippage_k": 1.0,
+    "commission": 0.05,           # percent per fill, or a flat amount
+    "commission_type": "percent", # "percent" | "fixed"
+    "slippage_mode": "fixed",     # "none" | "fixed" | "volume" | "random"
+    "slippage_bps": 2.0,
 }
 ```
 
-- **percent**: `fee = price * size * (commission / 100)` per fill.
-- **fixed**: `fee = commission` per fill (flat rate).
-- **slippage**: applied adversely on every fill (buy/close-short pay up, sell/close-long pay down). May push the fill outside `[low, high]` — this is realistic. TP/SL auto-closes also receive slippage.
-- Fees and slippage are applied automatically. The strategy does NOT calculate or track them.
+- **percent**: `fee = price * size * (commission / 100)` per fill. **fixed**: `fee = commission` per fill.
+- **Slippage** is applied adversely on every fill (a buy or a short's close pays up, a sell or a long's close collects less), book exits included; it may push a fill outside `[low, high]`, which is realistic.
+- **Live has only the fixed mode** (`slippage_bps`); `volume` and `random` exist only in the backtest. For a backtest meant to match live, use `fixed`.
+- Every cost default in the app is 0. Pass real costs explicitly on every run (`mindstrat://settings`).
+- The strategy never calculates or tracks fees or slippage.
 
 ---
 
 ## 11. Forming-bar quarantine for path-dependent indicators (CRITICAL)
 
-This is the rule that decides whether a strategy is bit-perfect 1:1 with the backtest in live, or drifts by a few flips per day. Violating it is the most common cause of "passes backtest, behaves slightly off in live" for strategies that use path-dependent indicators (SuperTrend, ParabolicSAR, OBV, Ichimoku, KAMA, etc.).
+This is the rule that decides whether a strategy with path-dependent indicators matches the backtest 1:1 in live, or drifts by a few flips per day. (Not enforced.)
 
 ### The rule
 
-> **Indicators with `engine.persist` NEVER receive the forming bar.** The strategy iterates indicator feeding up to `n_closed = n - 1`, NEVER up to `n`. The last row of `data` is the forming bar (live: in-progress aggTrades; backtest: emulated final OHLC); regardless, it is ALWAYS quarantined from any path-dependent indicator.
+> **Indicators held in `engine.persist` NEVER receive the forming bar.** Indicator feeding iterates up to `n_closed = n - 1`, NEVER up to `n`. The last row of the primary `data` is the forming bar in live; it is ALWAYS quarantined from path-dependent indicators.
 
 ### Why
 
-In live, the strategy is re-invoked on EVERY aggTrade tick. The last row of `data` (`data.iloc[n-1]`) is the **forming bar** whose H/L/C change with every tick. If the strategy calls `st.update(forming_bar_OHLC)` on every tick:
+In live the strategy runs many times inside one bar — at the bar's first tick, when a book order fires, after every result, when an auxiliary candle closes — and in each run the last row of `data` carries the forming bar's OHLC **up to that tick**. If the strategy calls `st.update(forming_bar_OHLC)` in each run, the path-dependent internal state (SuperTrend's final bands, Wilder-smoothed ATR, KAMA's efficiency ratio, OBV's cumulative sum) is computed from whichever partial values the runs happened to see. The closed bar's final OHLC matches, but the state accumulated through those partial updates does not, and occasionally `trend[bar_t]` in live differs from the backtest's — an extra trade, or a missing one.
 
-- Tick at 14:00:00 — H=0.2230, L=0.2228, C=0.2229 → SuperTrend state computed with these partial values.
-- Tick at 14:00:42 — H=0.2235, L=0.2228, C=0.2233 → SuperTrend state computed again with new partial values.
-- Tick at 14:59:58 — H=0.2237, L=0.2224, C=0.2228 → final partial values.
-- Bar 14:00 officially closes at 15:00:00 with the same OHLC as the last tick.
-
-The closed-bar OHLC matches, but the path-dependent internal state (final_upper/final_lower bands for SuperTrend, Wilder smoothed ATR, KAMA's efficiency ratio, etc.) accumulated through ~3600 intermediate `update()` calls. The talipp `update()` documentation promises idempotency over the LAST input_value, but most path-dependent indicators have internal state that DOES drift across many partial-OHLC updates. The result: SuperTrend `trend[bar_t]` in live is occasionally `DOWN` while the backtest computed `UP` (or vice versa) — flipping a `flip_up` / `flip_down` signal and producing an extra trade or skipping a trade.
-
-In backtest the same `trading_strategy()` runs ONCE per backtest. There is no per-tick re-execution. The closed-bar OHLC is fed directly. No drift.
+In the backtest the same rows are fed their final OHLC, once. No drift.
 
 ### The correct pattern
 
@@ -340,60 +330,50 @@ In backtest the same `trading_strategy()` runs ONCE per backtest. There is no pe
 n = len(data)
 n_closed = n - 1   # exclude the forming bar (always at index n-1)
 
-# Feed talipp with CLOSED bars only.
 last_t = st_state["last_t"]
 if last_t < 0:
-    for i in range(n_closed):                # NOT range(n)
-        st.add(OHLCV(float(o[i]), float(h[i]), float(l[i]), float(c[i])))
+    for k in range(n_closed):                # NOT range(n)
+        st.add(OHLCV(float(o[k]), float(h[k]), float(l[k]), float(c[k])))
     if n_closed > 0:
-        st_state["last_t"] = int(tms[n_closed - 1])
+        st_state["last_t"] = int(t[n_closed - 1])
 else:
-    new_idx = int(np.searchsorted(tms[:n_closed], last_t, side="right"))
+    new_idx = int(np.searchsorted(t[:n_closed], last_t, side="right"))
     if new_idx < n_closed:
-        for i in range(new_idx, n_closed):
-            st.add(OHLCV(float(o[i]), float(h[i]), float(l[i]), float(c[i])))
-        st_state["last_t"] = int(tms[n_closed - 1])
-    # else: no new closed bars — no-op. Forming bar is NEVER fed.
+        for k in range(new_idx, n_closed):
+            st.add(OHLCV(float(o[k]), float(h[k]), float(l[k]), float(c[k])))
+        st_state["last_t"] = int(t[n_closed - 1])
+    # else: no new closed bars — no-op. The forming bar is NEVER fed.
 
-# Build the trend / value arrays with length n (forming-bar slot = None).
 raw = list(st.output_values)            # length = n_closed
 if len(raw) < n_closed:
     raw = [None] * (n_closed - len(raw)) + raw
 else:
     raw = raw[-n_closed:]
-raw.append(None)                         # forming bar: indicator undefined
+raw.append(None)                         # forming bar: undefined
 trend = np.array([
     (1.0 if v.trend == Trend.UP else -1.0) if v is not None else np.nan
     for v in raw
 ], dtype=np.float64)
 ```
 
-### Why this still reacts intra-bar to TP/SL/trailing
+### Why exits stay intra-bar
 
-The forming-bar quarantine is ONLY for path-dependent indicators that feed signals. TP/SL/trailing reactivity is unchanged because:
-- `engine.on_bar(bar=(o,h,l,c), time=t)` in the bar loop sets `engine._bar` directly to the forming bar's current OHLC.
-- `engine.set_exit(...)` and the internal `_check_tp_sl` evaluate H/L of `engine._bar` against the configured tp/sl/trailing — these run intra-bar in live (sub-50ms reaction per aggTrade) and intra-bar in backtest (via the OHLC simulation).
-- Path-dependent indicators are USED to derive `buy_sig` / `sell_sig` at indices `[0..n_closed-1]`. The bar loop reads `buy_sig[i-1]` (PREVIOUS bar's signal), so when `i == n-1` (forming bar iteration), the signal is `buy_sig[n-2]` — a value computed from the previous CLOSED bar's final OHLC. That value is bit-perfect with backtest.
+The quarantine applies only to indicators that feed signals. Exits and trigger entries live in the order book, which the engine evaluates against every tick (live) or every replayed sub-bar point (backtest), independently of any indicator value. The loop reads `signal[i-1]` — at the forming bar (`i == n - 1`) that is `signal[n-2]`, computed from the previous closed bar's final OHLC, bit-identical to the backtest.
 
 ### Forbidden vs allowed
 
-- ❌ `for i in range(n): st.add(...)` — feeds forming bar to indicator.
-- ❌ `st.update(OHLCV(open=o[n-1], high=h[n-1], low=l[n-1], close=c[n-1]))` — updates with forming bar's partial OHLC.
-- ❌ `raw = list(st.output_values)[-n:]` — assumes indicator has `n` outputs; expectation is `n_closed`.
-- ✅ `for i in range(n_closed): st.add(...)` — feeds CLOSED bars only.
-- ✅ `raw.append(None)` after slicing to `n_closed` — preserves length-`n` array shape with `NaN` at forming-bar slot.
-- ✅ Convergent indicators via pandas-ta CAN be vectorized over the full `data["close"]` array (no path-dependent state to corrupt), but it's good practice to mask the last value to `NaN` for symmetry. Optional, not required.
+- ❌ `for k in range(n): st.add(...)` — feeds the forming bar.
+- ❌ `st.update(OHLCV(o[n-1], h[n-1], l[n-1], c[n-1]))` — feeds its partial OHLC.
+- ❌ `raw = list(st.output_values)[-n:]` — assumes `n` outputs; there are `n_closed`.
+- ✅ `for k in range(n_closed): st.add(...)` — closed bars only.
+- ✅ `raw.append(None)` after slicing to `n_closed` — length `n`, NaN at the forming slot.
+- ✅ Convergent pandas-ta indicators may be vectorized over the full column (no path state to corrupt); the forming value is partial but unused when decisions read `[i-1]`.
+- ✅ talipp fed from an **auxiliary**: every row (no forming candle there).
 
 ### Which indicators are affected
 
-Every indicator wrapped in `engine.persist`. From the curated catalog:
-
-**MUST apply forming-bar quarantine** (path-dependent, via talipp + engine.persist):
-SuperTrend, ParabolicSAR, OBV, AccuDist, ChaikinOsc, SOBV, ForceIndex, KVO, session VWAP, EMV, KAMA, McGinleyDynamic, ChandeKrollStop, PivotsHL, Ichimoku Senkou, ZigZag — and any DIY persisted indicator (Heikin-Ashi, Renko, custom hysteresis stops).
-
-**Optional but recommended** (convergent, via pandas-ta inline):
-RSI, ATR, ADX, MACD, BB, SMA/EMA, Stoch, etc. Convergent indicators don't carry corrupting state across `update()`, but the forming bar's value is still partial — mask the last element to `NaN` if the strategy reads it (it typically reads `arr[i-1]`, so the forming-bar value is unused anyway).
+Every indicator wrapped in `engine.persist`: SuperTrend, ParabolicSAR, OBV, AccuDist, ChaikinOsc, SOBV, ForceIndex, KVO, session VWAP, EMV, KAMA, McGinleyDynamic, ChandeKrollStop, PivotsHL, Ichimoku Senkou, ZigZag — and any DIY persisted indicator (Heikin-Ashi, Renko, custom hysteresis stops).
 
 ### Live-Readiness Audit dimension
 
-The Live-Readiness Audit (system prompt) MUST verify, for every path-dependent indicator the strategy uses, that the feeding loop iterates over `n_closed`, not `n`. This is dimension **#2.5 (Forming-bar quarantine)**. A strategy that feeds the forming bar to a path-dependent indicator is **NOT live-ready ❌** — fix via `propose_strategy_edit`.
+The audit in `mindstrat://msf/parity` (dimension 3) verifies, for every path-dependent indicator, that the feeding loop iterates over `n_closed`, not `n`. A strategy that feeds the forming bar to a path-dependent indicator is **not live-ready ❌**.

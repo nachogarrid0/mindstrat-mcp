@@ -86,7 +86,7 @@ again, and save only once the strategy holds up.
 | `list_backtests` **RO** | Stored backtests with headline metrics. | `GET /ai/tools/list_backtests` |
 | `get_backtest` **RO** | One backtest's metrics; `"latest"` reads the last run. | `GET /ai/tools/get_backtest` |
 | `get_backtest_trades` **RO** | Closed positions, paged (max 30), plus a summary over the whole filtered set. One row per entry-to-exit round trip. | `GET /ai/tools/get_trades` |
-| `get_backtest_orders` **RO** | The individual fills behind those trades, paged (max 100) — what the Orders tab shows. One row per execution, carrying `leg_index`, `is_pyramid`, `is_partial_close`, `is_final_close` and the commission that fill actually paid. Pairing hides how a position was built; this is where a pyramid or a scale-out is visible. | `GET /ai/tools/get_orders` |
+| `get_backtest_orders` **RO** | The individual fills behind those trades, paged (max 100) — what the Orders tab shows. One row per execution, carrying `leg_index`, `is_pyramid`, `is_partial_close`, `is_final_close` and the commission that fill actually paid. Pairing hides how a position was built; this is where a pyramid or a scale-out is visible. `status="not_executed"` (or `"all"`) lists the requests the engine recorded without executing, with their `reason`; every response carries `not_executed_by_reason` for the run — how an agent checks that the daily cap (`max_intraday_filled_orders`) never applied. | `GET /ai/tools/get_orders` |
 | `run_backtest` | Headless backtest of a saved strategy **or** arbitrary code. Leaves the editor session untouched. | `POST /ai/tools/run_backtest_from_strategy` \| `_from_code` |
 | `run_python` | Persistent Python kernel with the `ms` SDK, pandas and pandas-ta. Uses its own `chat_id` namespace so it never collides with the app's chat kernels. | `POST /ai/kernel/run`, `/ai/kernel/kill` |
 
@@ -196,7 +196,9 @@ the user be signed in; mutations need the flag **and** `confirm=true`.
 | `list_exchange_accounts` **RO** | Connected exchange accounts with masked keys. | `GET /exchanges/accounts` |
 | `deploy_live_strategy` **D** live-gated | Full three-step deploy: fetch the strategy code, request presigned URLs, upload code and config to S3, then create. Deploying to `live` additionally requires `exchange_account_id`. | `POST /live/strategies/upload_init` → S3 PUTs → `POST /live/strategies` |
 | `stop_live_strategy` **D** live-gated | Request a stop; convergence is observed by re-reading the listing. | `POST /live/strategies/{id}/stop` |
-| `update_live_order_size` **D** live-gated | Change order size on a running strategy, effective from the next trade. | `PATCH /live/strategies/{id}/config` |
+| `update_live_order_size` **D** live-gated | Change order size on a running strategy, effective from the next buy (a pyramid of the open trade included). | `PATCH /live/strategies/{id}/config` |
+| `deposit_live_capital` **D** live-gated | Add to a running strategy's capital (virtual: no money moves on the exchange); rules from the next buy. Idempotent by `request_id` (minted and returned when not passed; retry with the same one). | `PATCH /live/strategies/{id}/config` `{aporte, request_id}` |
+| `withdraw_live_capital` **D** live-gated | Take from a running strategy's capital, up to its available; errors carry their `code` (`exceeds_available` with `available_capital`, `engine_not_ready`, …). | `PATCH /live/strategies/{id}/config` `{retiro, request_id}` |
 
 ## Not exposed, and why
 

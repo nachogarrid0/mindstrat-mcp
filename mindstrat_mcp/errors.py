@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from mcp.server.mcpserver.exceptions import ToolError
 
 OPTIMIZER_BUSY = "optimizer.busy_finishing"
 
@@ -14,8 +15,14 @@ BACKEND_UNREACHABLE = (
 )
 
 
-class McpToolError(Exception):
-    """Raised by tools; the message is surfaced to the model."""
+class McpToolError(ToolError):
+    """Raised by tools; the message is surfaced to the model.
+
+    A ToolError, not a bare Exception: from mcp 2.3 on, the server keeps the text
+    of any other exception to itself and the model only reads "Error executing
+    tool X" — the 409 that says why a save was refused, the 400 that names the
+    stale slot, the capital error's code and available_capital, all lost.
+    """
 
 
 def _detail_text(payload: Any) -> str:
@@ -59,6 +66,16 @@ def _structured_detail(payload: Any) -> str | None:
     return None
 
 
+def _coded_detail(payload: Any) -> dict | None:
+    """An error body whose ``detail`` carries a machine ``code`` (the live
+    capital errors: not_active, engine_not_ready, exceeds_available, ...).
+    The code decides, never the text (Frontend_HotEdit_Capital.md §3.3)."""
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    if isinstance(detail, dict) and isinstance(detail.get("code"), str) and detail["code"]:
+        return detail
+    return None
+
+
 def from_response(response: httpx.Response) -> McpToolError:
     """Build a tool error from a non-2xx backend response."""
     try:
@@ -93,5 +110,14 @@ def from_response(response: httpx.Response) -> McpToolError:
         structured = _structured_detail(payload)
         if structured:
             return McpToolError(structured)
+
+    coded = _coded_detail(payload)
+    if coded is not None:
+        extra = ""
+        if isinstance(coded.get("available_capital"), (int, float)):
+            extra += f" available_capital={coded['available_capital']} (the most that can be withdrawn now)."
+        if coded["code"] == "concurrent_change":
+            extra += " Nothing was saved: retry with the same request_id."
+        return McpToolError(f"Backend error {status} [{coded['code']}]: {detail}.{extra}")
 
     return McpToolError(f"Backend error {status}: {detail}")

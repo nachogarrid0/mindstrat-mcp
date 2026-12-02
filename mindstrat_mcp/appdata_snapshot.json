@@ -96,7 +96,9 @@
             "cycles": "After X cycles",
             "minutes": "After X minutes"
           }
-        }
+        },
+        "dateRange": "Date range",
+        "maxRam": "Max RAM %"
       },
       "filters": {
         "title": "Metric filters",
@@ -168,7 +170,8 @@
         "onlyPositive": "Only positive metrics",
         "withMonteCarlo": "With Monte Carlo",
         "clearFilters": "Clear filters",
-        "emptyState": "As optimization results arrive, you will see the best parameters here."
+        "emptyState": "As optimization results arrive, you will see the best parameters here.",
+        "notApproved": "Not approved"
       },
       "statusBar": {
         "timePerStrategy": "T/Strat:",
@@ -220,6 +223,7 @@
         "freedCapacity": "Freed capacity: {{pct}}%"
       },
       "parameterGrid": {
+        "brakeHint": "Safety brake (the maximum of orders per day): it stays fixed. Optimizing it would trim the losing days of the sample.",
         "deselectAll": "Deselect all",
         "selectAll": "Select all",
         "parameter": "Parameter",
@@ -362,7 +366,7 @@
           "holdoutValidation": "Splits your history into two parts: \"train\" and \"validation\" (typically 70/30). Optimizes the strategy on \"train\" only, then runs the best found parameters on \"validation\" — data the optimization never saw. If \"train\" results don't hold on \"validation\", there's overfitting: you memorized the past instead of finding a real \"Edge\" / statistical advantage.",
           "rollingWalkForward": "Unlike the other robustness tests, this one tests your strategy exactly as you loaded it, with its original parameters. It splits your history into several segments (folds) and moves forward in time, validating each segment on data it never saw. It tells you whether its advantage (its edge) holds up on new data or whether it just memorized the past (overfitting), and whether re-optimizing it periodically pays off more than leaving it with the parameters you set.",
           "monteCarloSection": "Applies 8 different types of random perturbations to the backtest's trade sequence (reorder, resample, drop trades, add noise, raise costs, crop periods). For each perturbation it runs N simulations and measures how much the \"Edge\" / statistical advantage moves. The output is a 0-100 score describing how robust the backtest is under plausible variations.",
-          "intrabarSimulation": "Re-simulates your trades using candles smaller than the chart's timeframe. If you trade on 1h candles but stops/targets could have been hit intra-hour, this test uses 1m (or 3m/5m) candles to verify when each level was actually touched. Detects SL/TP the backtest 'skipped' by only looking at each large candle's close."
+          "intrabarSimulation": "Re-simulates your trades using candles smaller than the chart's timeframe. If you trade on 1h candles but stops/targets could have been hit intra-hour, this test replays each candle on finer ones (15m by default on a 1h chart, or any smaller timeframe you pick) to verify which level was actually touched first. Detects SL/TP the backtest 'skipped' by only looking at each large candle's close."
         },
         "configureHoldout": "Configure Hold-Out",
         "configureRolling": "Configure Rolling Walk-Forward",
@@ -385,7 +389,7 @@
           "sqn": "SQN"
         },
         "baselineMode": "Baseline mode",
-        "baselinePerFold": "Baseline per fold (PyQt5 style)",
+        "baselinePerFold": "Baseline per fold",
         "rollingWarn": "⚠️ Adjust Train/Validation so they sum exactly 100%.",
         "timeframeOptional": "Timeframe (optional)",
         "autoChartBased": "Auto (Chart based)",
@@ -430,6 +434,7 @@
         "noStrategy": "Select a strategy to optimize.",
         "noDataset": "Select a valid history or dataset.",
         "missingAuxDataset": "Select the auxiliary dataset \"{{slot}}\", which the strategy declares and requires.",
+        "tooManyAuxiliaries": "The strategy declares {{count}} auxiliary datasets and MSF allows at most {{max}}. Remove the extra ones from auxiliary_datasets to optimize it.",
         "cannotStart": "The optimization cannot start:",
         "noMethod": "Choose an optimization method.",
         "noMetric": "Select an objective metric.",
@@ -465,7 +470,12 @@
         "finished": "Optimization finished.",
         "rollingAttached": "Rolling result added to the saved strategy.",
         "rollingSavedFromTemplate": "Saved strategy created with the rolling result.",
+        "runEnded": "Optimization ended. Reason: {{reason}}.",
+        "runFailed": "The optimization failed. Reason: {{reason}}.",
+        "rollingIncomplete": "Walk-Forward Rolling completed {{done}} of {{requested}} folds and its result was not saved. Reason: {{reason}}.",
+        "rollingPersistFailed": "Could not save the Walk-Forward Rolling result.",
         "waitFinishing": "Wait for the previous run to finish wrapping up.",
+        "auxMarketMismatch": "An auxiliary dataset is from another exchange or market. It must be from the same one as the main dataset: choose another auxiliary.",
         "waitPersistence": "Wait for history slice to finish saving.",
         "selectStrategy": "Select a valid strategy before starting optimization.",
         "loadHistory": "Load a valid history before starting optimization.",

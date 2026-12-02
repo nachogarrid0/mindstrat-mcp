@@ -100,39 +100,75 @@ fine the step, and a range reaching 0 on a stop-loss means no stop at all; and
 makes every candidate score 0 and leaves the first cycle as the permanent
 "best". Use `profit` or `winrate`.
 
-Writing a strategy is governed by the MSF format and by one rule above all
-others: the same `trading_strategy()` runs in the backtest (one pass over full
-history) and in live (a sliding window, re-executed per tick inside the forming
-bar), so code that behaves differently across the two is a bug, not a tradeoff.
-Read `mindstrat://msf/parity` before writing any. The non-negotiables:
+Writing a strategy is governed by the MSF format, version 1.1, and by one rule
+above all others: the same `trading_strategy()` runs in the backtest and in
+live, and in both it runs many times — at each bar's start, when an order of
+the book fires, after every result, when an auxiliary candle closes — so its
+result must not depend on how many times it runs. Code that behaves
+differently across the two engines is a bug, not a tradeoff. Read
+`mindstrat://msf/parity` before writing any. The non-negotiables:
 
+- **Declare `msf_version = "1.1"`**, and make `engine.on_bar(bar=..., time=...)`
+  the first, unconditional statement of a `for` loop over the rows: that is
+  the loop the backtest re-runs where live runs.
 - **Never read the current bar's `h[i]`, `l[i]` or `c[i]` for a decision, a
   level or an exit.** In backtest that is the future; in live it is the forming
-  bar. Decisions read the closed bar `[i-1]`. The only safe current-bar reads
-  are `o[i]` and `engine.avg_cost`. Anything of the form "price touches a level
-  inside the bar" belongs to `engine.set_exit(tp/sl/trailing)`, the only channel
-  with intra-bar precision.
-- **Cross-bar state lives in `engine.persist`, never in a Python local** — in
-  live the function is respawned every tick and locals reset. Guard each with a
-  `last_t` timestamp, never an index.
+  bar. Decisions read the closed bar `[i-1]`.
+- **Whatever happens when the price reaches a level goes in the order book** —
+  `engine.close(tp=…, sl=…, trailing=…, size_pct=…, lot=…)`,
+  `engine.buy/sell(when=engine.above(x) | engine.below(x))`, `engine.modify`,
+  `engine.set_exit` — asked on every run, after the entry, with constant
+  `signal` strings. It is the only channel with intra-bar precision; a partial
+  or an entry decided by hand on `h[i-1]` acts a bar late. Not asking for an
+  order again does not remove it: cancel one whose condition no longer applies
+  (the opposite entry trigger once a position opens).
+- **Re-entering inside a bar is the exception.** An entry trigger without
+  `rearm` fires once per bar per `signal`: after a stop it re-enters on the
+  next bar; a second entry on the same bar takes another `signal`.
+  `rearm=True` is where live can do more than the backtest (it sees every tick
+  of a whipsaw): only when the logic needs it (a grid), and always with
+  `engine.max_intraday_filled_orders(int(params["max_daily_orders"]))` called
+  once before the loop — a safety brake sized well above the backtest's
+  busiest day, checked after the backtest with `get_backtest_orders`, and kept
+  fixed in the Optimizer (`mindstrat://msf/canon` §6.3, §6.12).
+- **Trading facts come from `engine.entries` and `engine.orders`; strategy
+  state lives in `engine.persist`**, never in a Python local (locals reset on
+  every run). Guard each accumulation with a `last_t` timestamp, never an index.
+- **The capital is read from the engine, never kept by the strategy:**
+  `engine.equity`, `engine.available` (what is left to buy; use
+  `max(0, engine.available)` only when the strategy needs a budget) and
+  `engine.capital_moves`. Periodic deposits go through `engine.deposit`, guarded
+  once per date against `capital_moves` (`mindstrat://msf/canon` §9, library
+  Example 7). The capital is virtual: never tell the user to fund the exchange.
 - **Path-dependent indicators never receive the forming bar**: feed to
   `n_closed = n - 1`, pad the output with a trailing `None`, decide on `[i-1]`.
 - **Convergent indicators go through pandas-ta** into a local numpy array;
   **path-dependent ones through talipp + `engine.persist`**. Implementing a
   path-dependent indicator with pandas-ta (`ta.supertrend`, `ta.obv`, `ta.psar`,
-  `ta.vwap`) passes the backtest and silently breaks in live. Call
-  `lookup_indicator` rather than deciding this from memory.
+  `ta.vwap`) passes the backtest and silently breaks in live. The native
+  indicator catalog in `mindstrat://msf/parity` is binding; call
+  `lookup_indicator` rather than deciding a library or a signature from memory.
+- **Auxiliaries are aligned by their candles' close time**, never their open
+  time (look-ahead); `data_aux` holds only closed candles.
 - **Never mutate `data`** (`data["col"] = ...` is rejected — the optimizer
-  shares one DataFrame across trials).
-- **`engine.get_trades()` is backtest-only** — in live the completed-trade list
-  is emptied every tick, so a gate that counts past trades never fires. Count
-  closures into `engine.persist`, or read `engine.custom["consecutive_losses"]`.
+  shares one DataFrame across trials), and never read the clock or use
+  randomness (rejected too).
+- **`engine.get_trades()` is never for a decision** — in live it holds only the
+  current run's trades. Read `engine.entries`, or
+  `engine.custom.get("consecutive_losses", 0)`.
 - **`warmup_spec` is live-only metadata.** The backtest ignores it and passes
   the whole dataset, so a wrong or incomplete spec is invisible until deploy.
+  Size it by asking, for every indicator and look-back, how long the
+  computation remembers old bars — from how it is computed, not from its name,
+  so it holds for the user's own indicators too (canon §1.6). Declare
+  `"epsilon": 1e-8` in it and in each auxiliary entry, and give every
+  look-back written as a number (`c[i-3]`) its own parameter in
+  `simple_windows`.
 
-Nothing in the app verifies any of this — the code validator checks two rules
-and no more. The Live-Readiness Audit in `mindstrat://msf/parity` is the whole
-safety net, so run it after every backtest and enumerate every indicator by
+The code validator rejects talipp built at module level, writes into `data`,
+the clock, randomness and more than three auxiliaries — nothing else. The
+Live-Readiness Audit in `mindstrat://msf/parity` is the rest of the safety net,
+so run it after every backtest and enumerate every indicator and every order by
 name rather than judging from impression.
 
 Live trading acts as the user signed in to the app; this server holds no
@@ -213,12 +249,15 @@ def settings_guide() -> str:
     name="Writing a strategy that behaves the same live as in the backtest",
     description=(
         "The rule the MSF format exists to protect: the same function runs "
-        "once over full history in the backtest and per tick over a sliding "
-        "window in live. Covers the two execution channels, the ban on reading "
-        "the current bar, cross-bar state in engine.persist, the forming-bar "
-        "quarantine, the pandas-ta versus talipp decision, the hard "
-        "constraints, and the eight-dimension Live-Readiness Audit. Read "
-        "before writing any strategy code."
+        "many times in both engines — at bar starts, when a book order fires, "
+        "after results and on auxiliary closes — so its result must not depend "
+        "on how many times it runs. Covers what changed in MSF 1.1, the two "
+        "execution channels (the order book and market orders), the ban on "
+        "reading the current bar, facts from engine.entries versus state in "
+        "engine.persist, order hygiene, the forming-bar quarantine, auxiliary "
+        "alignment by close, the binding native indicator catalog (which "
+        "library each indicator must use), the hard constraints, and the "
+        "Live-Readiness Audit. Read before writing any strategy code."
     ),
     mime_type="text/markdown",
 )
@@ -230,9 +269,15 @@ def parity_guide() -> str:
     "mindstrat://msf/canon",
     name="MSF strategy canon",
     description=(
-        "The binding structure of an MSF strategy: module-level sections, the "
-        "warmup spec, the function signature, the full engine API surface, and "
-        "the two-engine indicator system (pandas-ta versus talipp + persist)."
+        "The binding definition of an MSF 1.1 strategy, opening with the API "
+        "reference (§0, the contract: what is not there does not exist): "
+        "module sections, the warmup spec, the signature; when the strategy "
+        "runs in live and how the app's backtest reproduces it; engine.entries, "
+        "persist, market orders and the order book (conditional close, trigger "
+        "entries, modify, cancel, set_exit); the two-engine indicator system; "
+        "auxiliaries and bar=; costs and equity; live-only behaviour; what "
+        "still differs between backtest and live; and the old patterns to "
+        "replace."
     ),
     mime_type="text/markdown",
 )
@@ -244,10 +289,12 @@ def msf_canon() -> str:
     "mindstrat://msf/runtime-constraints",
     name="MSF runtime constraints",
     description=(
-        "What the runtime rejects and why: prohibited patterns, structural "
-        "limits, engine and talipp constraints, optimizer-safe code, auxiliary "
-        "datasets, the library decision rule, the commission model, and the "
-        "forming-bar quarantine."
+        "What the runtime rejects and what fails only in live: prohibited "
+        "patterns (the clock and randomness included), structural limits, "
+        "engine constraints and the EngineError cases of the order book, "
+        "talipp constraints, optimizer-safe code, auxiliary datasets, the "
+        "library decision rule, the commission model, and the forming-bar "
+        "quarantine."
     ),
     mime_type="text/markdown",
 )
@@ -259,8 +306,10 @@ def msf_runtime_constraints() -> str:
     "mindstrat://msf/template",
     name="MSF canonical template",
     description=(
-        "The skeleton every strategy follows, annotated section by section. "
-        "Start here when writing code."
+        "The skeleton every MSF 1.1 strategy follows, annotated section by "
+        "section: talipp fed closed bars, an auxiliary aligned by close, a "
+        "guarded signal exit, and exits in the order book. Start here when "
+        "writing code."
     ),
     mime_type="text/markdown",
 )
@@ -272,9 +321,14 @@ def msf_template() -> str:
     "mindstrat://msf/examples",
     name="MSF gold-standard examples",
     description=(
-        "Complete worked strategies: pandas-ta only, talipp with engine.persist "
-        "and a macro filter, pyramiding with partial closes, and the DIY persist "
-        "recipe for path-dependent indicators talipp does not implement."
+        "Nine complete MSF 1.1 strategies, each run in live's test harness and "
+        "in the app's backtest: scaled take-profits with a break-even; DCA "
+        "with a take-profit per lot; breakout triggers with a stop and a "
+        "trailing; a decision on a faster auxiliary's bar (bar=); a pyramid "
+        "and a partial with talipp SuperTrend; the DIY persist recipe for "
+        "path-dependent indicators talipp lacks (Heikin-Ashi); DCA with a "
+        "budget calendar; an ATR trailing inside a session window; and a grid "
+        "that re-arms itself."
     ),
     mime_type="text/markdown",
 )
@@ -455,7 +509,7 @@ async def delete_dataset(snapshot_id: str, confirm: bool = False) -> dict:
         "live the way it did in the backtest.\n"
         "Convergent indicators go through pandas-ta, vectorized into a local "
         "numpy array. Path-dependent ones (SuperTrend, ParabolicSAR, OBV, "
-        "AccuDist, session VWAP, ZigZag, Ichimoku...) go through talipp + "
+        "AccuDist, session VWAP, ZigZag, KAMA...) go through talipp + "
         "engine.persist, because their value depends on the whole history since "
         "the series started and a sliding window corrupts it. Implementing one "
         "of those with pandas-ta passes the backtest and silently breaks in "
@@ -480,10 +534,13 @@ async def lookup_indicator(name: str, library: str | None = None) -> dict:
         "slots the code declares. Step one of building a strategy: then run it "
         "with editor_run_backtest, adjust with editor_set_parameters, and save "
         "with editor_save_to_library once it holds up.\n"
-        "The code must be valid MSF: the module-level sections, the five-parameter "
-        "trading_strategy signature with engine fifth, decisions on the closed "
-        "bar [i-1], cross-bar state in engine.persist, and path-dependent "
-        "indicators fed only closed bars. Read mindstrat://msf/parity "
+        "The code must be valid MSF 1.1: msf_version = \"1.1\", the module-level "
+        "sections, the five-parameter trading_strategy signature with engine "
+        "fifth, a row loop whose first statement is engine.on_bar, decisions "
+        "on the closed bar [i-1], price-dependent exits and entries in the "
+        "order book, trading facts from engine.entries, strategy state in "
+        "engine.persist, and path-dependent indicators fed only closed bars. "
+        "Read mindstrat://msf/parity "
         "before writing any, and mindstrat://msf/template for the skeleton — "
         "code that ignores these passes the backtest and diverges in live.\n"
         "WARNING: replaces whatever that screen currently holds, including "
@@ -754,7 +811,17 @@ async def get_backtest_trades(
         "is_final_close, so a multi-leg strategy can be read leg by leg.\n"
         "Filter by type, signal_contains, only_pyramids or "
         "only_partial_closes. Never sum these rows to compute a metric — the "
-        "app owns those, and one position is several rows here."
+        "app owns those, and one position is several rows here.\n"
+        "status='not_executed' lists instead the requests the engine recorded "
+        "without executing, each with its reason (spot_no_short, "
+        "qty_below_min, max_intraday_filled_orders); status='all' merges both. "
+        "Every response carries not_executed_by_reason for the whole run. "
+        "After backtesting a strategy that calls "
+        "engine.max_intraday_filled_orders, check that the daily cap never "
+        "applied: no 'MAX ORDERS LONG'/'MAX ORDERS SHORT' close "
+        "(signal_contains='MAX ORDERS') and no max_intraday_filled_orders in "
+        "not_executed_by_reason (a cap reached with a close leaves only the "
+        "blocked entry). If it applied, raise the cap (mindstrat://msf/canon §6.12)."
     ),
     annotations=READ_ONLY,
 )
@@ -766,6 +833,7 @@ async def get_backtest_orders(
     only_partial_closes: bool = False,
     limit: int = 30,
     offset: int = 0,
+    status: str | None = None,
 ) -> dict:
     return await creator_tools.get_backtest_orders(
         client,
@@ -776,6 +844,7 @@ async def get_backtest_orders(
         only_partial_closes,
         limit,
         offset,
+        status,
     )
 
 
@@ -1448,7 +1517,7 @@ async def attach_rolling_to_strategy(strategy_id: int, opt_id: int) -> dict:
     description=(
         "Check live-trading access: whether the app is signed in, which "
         "account, when the session expires, and whether live mutations "
-        "(deploy/stop/resize) are enabled. Live tools act as the signed-in "
+        "(deploy/stop/resize/capital) are enabled. Live tools act as the signed-in "
         "user — this server holds no credentials of its own, so if nobody is "
         "signed in to the app they simply do not work."
     ),
@@ -1463,8 +1532,15 @@ async def live_auth_status() -> dict:
     description=(
         "Live portfolio: every deployed strategy with its status "
         "(PENDING/ASSIGNED/RUNNING/ERROR/STOPPED), desired_state, trade count, "
-        "wins/losses, total P&L and last error, plus portfolio totals. Filter "
-        "with status."
+        "wins/losses, total P&L, last error and its capital (current_capital, "
+        "computed upstream from the engine's record; capital_movimientos are the "
+        "user's deposits and withdrawals, capital_mov_estrategia the strategy's "
+        "own). No portfolio totals. Filter with status: one of those, or "
+        "SAFE_MODE. display_status is what "
+        "to report: SAFE_MODE means the "
+        "strategy is still RUNNING but only its exits go out and no new "
+        "positions open until the user stops it (safe_mode_event says why); "
+        "feed_status DISCONNECTED means the engine has no market data."
     ),
     annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True),
 )
@@ -1475,9 +1551,10 @@ async def list_live_strategies(status: str | None = None) -> dict:
 @mcp.tool(
     name="get_live_strategy",
     description=(
-        "Inspect one live strategy. section='summary' gives counts and the most "
-        "recent trades and events; 'trades' and 'events' page through the full "
-        "history; 'config' returns the deployed capital configuration."
+        "Inspect one live strategy. section='summary' gives its row (status, "
+        "display_status, safe mode, feed), counts and the most recent trades "
+        "and events; 'trades' and 'events' page through the full history; "
+        "'config' returns the deployed capital configuration."
     ),
     annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True),
 )
@@ -1508,9 +1585,14 @@ async def list_exchange_accounts() -> dict:
         "Deploy a saved strategy to live trading. environment='demo' paper "
         "trades; environment='live' TRADES REAL MONEY and requires "
         "exchange_account_id. Requires confirm=true and "
-        "MINDSTRAT_MCP_ALLOW_LIVE=1. capital_cfg takes initial_capital, "
-        "order_size_mode, order_size, commission, commission_type and "
-        "slippage_bps; auxiliary_datasets maps slots to {symbol, interval}."
+        "MINDSTRAT_MCP_ALLOW_LIVE=1. Live trades Binance only, spot or USD-M "
+        "futures (no COIN-M), with at most 3 auxiliary datasets. capital_cfg "
+        "takes initial_capital, order_size_mode, order_size, commission, "
+        "commission_type and slippage_bps; auxiliary_datasets maps slots to "
+        "{symbol, interval}, always read on the strategy's own market. The "
+        "response carries the creation's `warnings` (order_size below the "
+        "exchange minimum, the account and symbol already traded by another "
+        "strategy, shorts on spot, price=): relay them to the user."
     ),
     annotations=ToolAnnotations(destructive_hint=True, open_world_hint=True, idempotent_hint=False),
 )
@@ -1521,8 +1603,8 @@ async def deploy_live_strategy(
     environment: str,
     exchange: str = "binance",
     kind: str = "futures",
-    margin_type: str | None = "USDM",
-    exchange_slug: str = "binance",
+    margin_type: str | None = "usdm",
+    exchange_slug: str | None = None,
     exchange_account_id: str | None = None,
     capital_cfg: dict | None = None,
     auxiliary_datasets: dict | None = None,
@@ -1563,9 +1645,11 @@ async def stop_live_strategy(live_strategy_id: str, confirm: bool = False) -> di
 @mcp.tool(
     name="update_live_order_size",
     description=(
-        "Change the order size of a running live strategy. Takes effect on the "
-        "next trade and reports whether a trade is currently open. Requires "
-        "confirm=true and MINDSTRAT_MCP_ALLOW_LIVE=1."
+        "Change the order size of a running live strategy. The engine reads it "
+        "within ~30 s and applies it from the next buy, also a pyramid that adds "
+        "to the open trade; what was already bought does not change. Reports "
+        "whether a trade is currently open. Requires confirm=true and "
+        "MINDSTRAT_MCP_ALLOW_LIVE=1."
     ),
     annotations=ToolAnnotations(destructive_hint=True, open_world_hint=True, idempotent_hint=False),
 )
@@ -1573,6 +1657,44 @@ async def update_live_order_size(
     live_strategy_id: str, order_size: float, confirm: bool = False
 ) -> dict:
     return await live_tools.update_live_order_size(client, live_strategy_id, order_size, confirm)
+
+
+_CAPITAL_RULES = (
+    "The capital is virtual: it is the strategy's own account, so no money moves "
+    "on the exchange. The engine reads it within ~30 s and it rules from the next "
+    "buy. Idempotent by request_id: pass none and one is minted and returned; on a "
+    "5xx, a timeout or concurrent_change retry with that SAME request_id (never a "
+    "new one) — any other error applied nothing. Errors carry their code "
+    "(not_active, engine_not_ready, exceeds_available with available_capital, "
+    "no_capital, concurrent_change, request_id_reused). Requires confirm=true and "
+    "MINDSTRAT_MCP_ALLOW_LIVE=1."
+)
+
+
+@mcp.tool(
+    name="deposit_live_capital",
+    description="Add to the capital of a running live strategy. " + _CAPITAL_RULES,
+    annotations=ToolAnnotations(destructive_hint=True, open_world_hint=True, idempotent_hint=True),
+)
+async def deposit_live_capital(
+    live_strategy_id: str, amount: float, confirm: bool = False, request_id: str | None = None
+) -> dict:
+    return await live_tools.deposit_live_capital(client, live_strategy_id, amount, confirm, request_id)
+
+
+@mcp.tool(
+    name="withdraw_live_capital",
+    description=(
+        "Take from the capital of a running live strategy. A withdrawal cannot exceed "
+        "the available capital (current_capital minus what the open position has "
+        "invested at cost; get_live_strategy reports it). " + _CAPITAL_RULES
+    ),
+    annotations=ToolAnnotations(destructive_hint=True, open_world_hint=True, idempotent_hint=True),
+)
+async def withdraw_live_capital(
+    live_strategy_id: str, amount: float, confirm: bool = False, request_id: str | None = None
+) -> dict:
+    return await live_tools.withdraw_live_capital(client, live_strategy_id, amount, confirm, request_id)
 
 
 def main() -> None:

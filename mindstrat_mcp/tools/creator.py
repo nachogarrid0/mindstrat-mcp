@@ -405,10 +405,14 @@ async def get_backtest_orders(
     only_partial_closes: bool = False,
     limit: int = 30,
     offset: int = 0,
+    status: str | None = None,
 ) -> dict[str, Any]:
-    """Fetch a page of individual fills plus a summary over all matching ones."""
+    """Fetch a page of individual fills (or of the requests recorded as not
+    executed, with ``status``) plus a summary over all matching ones."""
     if type and type not in ("buy", "sell", "close"):
         raise McpToolError("type must be 'buy', 'sell' or 'close'")
+    if status and status not in ("executed", "not_executed", "all"):
+        raise McpToolError("status must be 'executed', 'not_executed' or 'all'")
     return round_numbers(
         await client.get(
             "/ai/tools/get_orders",
@@ -418,6 +422,7 @@ async def get_backtest_orders(
                 "signal_contains": signal_contains,
                 "only_pyramids": only_pyramids,
                 "only_partial_closes": only_partial_closes,
+                "status": status,
                 "limit": max(1, min(limit, 100)),
                 "offset": offset,
             },

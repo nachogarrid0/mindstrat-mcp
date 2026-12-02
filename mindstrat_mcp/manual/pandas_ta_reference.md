@@ -1,5 +1,6 @@
 # Pandas-TA Library Reference (Unified)
 > Generated from: indicators.json, events.json, utilities.json
+> To size `warmup_spec`, reason about how each function computes its value — a finite window, a fading memory (EMA or Wilder), a memory no parameter controls, an endless memory, or future bars (`mindstrat://msf/canon` §1.6). This reference describes the functions; it does not list their warmup.
 
 
 # Category: Candle
@@ -94,6 +95,9 @@
 ---
 
 # ha (Candle)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use the DIY recipe (`mindstrat://msf/examples`, Example 6) with `engine.persist` (call `lookup_indicator`).
+
 > Heikin Ashi Candles
 
 **Signature**:
@@ -416,7 +420,7 @@
 ## Parameters
 - `src` (Series): Source
 - `pwr` (float): The transform power. Default:3
-- `signal_offset` (int): Signal offset. Default:-1
+- `signal_offset` (int): Shifts BOTH output columns by this many bars, and it cannot be 0 (0 falls back to the default). Default:-1, which makes each row hold the NEXT bar's value: in the backtest it reads the future, and the last row is NaN. Pass a positive value (`signal_offset=1`: each row holds the previous bar's value) and account for that lag, or compute the transform yourself.
 - `offset` (int): Post shift. Default:0
 - `fillna` (value): pd.Data Frame.fillna(value)
 
@@ -510,7 +514,7 @@
 ## Parameters
 - `x` (Series): Normalized to range[-1, 1]
 - `amp` (float): Amplifier. Default:1
-- `signal_offset` (int): Signal line offset. Default:-1
+- `signal_offset` (int): Shifts BOTH output columns by this many bars, and it cannot be 0 (0 falls back to the default). Default:-1, which makes each row hold the NEXT bar's value: in the backtest it reads the future, and the last row is NaN. Pass a positive value (`signal_offset=1`: each row holds the previous bar's value) and account for that lag, or compute the transform yourself.
 - `offset` (int): Post shift. Default:0
 - `fillna` (value): pd.Data Frame.fillna(value)
 
@@ -827,6 +831,7 @@
 
 ## Parameters
 - `close` (Series): close Series
+- `length` (int): The period. Default:14
 - `scalar` (float): Scalar. Default:100
 - `talib` (bool): If installed, use TA Lib. Uses EMA if False. Default:True
 - `drift` (int): Difference amount. Default:1
@@ -905,6 +910,7 @@
 ## Parameters
 - `high` (Series): high Series
 - `low` (Series): low Series
+- `length` (int): The period. Default:14
 - `mamode` (str): See help(ta.ma). Default:"rma"
 - `talib` (bool): If installed, use TA Lib. Default:True
 - `drift` (int): Difference amount. Default:1
@@ -924,7 +930,7 @@
 
 ## Parameters
 - `close` (Series): close Series
-- `length` (int): The period. Default:1
+- `length` (int): The period. Default:10
 - `offset` (int): Post shift. Default:0
 - `fillna` (value): pd.Data Frame.fillna(value)
 
@@ -1090,7 +1096,7 @@
 
 ## Parameters
 - `close` (Series): close Series
-- `length` (int): The period. Default:1
+- `length` (int): The period. Default:10
 - `talib` (bool): If installed, use TA Lib. Default:True
 - `offset` (int): Post shift. Default:0
 - `fillna` (value): pd.Data Frame.fillna(value)
@@ -1257,7 +1263,7 @@
 - `fillna` (value): pd.Data Frame.fillna(value)
 
 ## Returns
-- Series: 1 column
+- DataFrame: 2 columns, with the default parameters: `RVGI_14_4`, `RVGIs_14_4`
 
 ---
 
@@ -1514,7 +1520,7 @@
 - `fillna` (value): pd.Data Frame.fillna(value)
 
 ## Returns
-- Series: 1 column
+- DataFrame: 2 columns, with the default parameters: `TRIX_30_9`, `TRIXs_30_9`
 
 ---
 
@@ -1778,7 +1784,10 @@
 ---
 
 # ichimoku (Overlap)
-> Ichimoku KinkÅ HyÅ
+
+> ⚠ **MSF: do not use this pandas-ta function in a strategy.** Its chikou column (`ICS_*`) is the close 25 bars AHEAD with the default lengths: in the backtest it reads the future, and in live its last rows are NaN. Its other lines are highs and lows of the last N bars. Use talipp `Ichimoku` with `engine.persist` (call `lookup_indicator`).
+
+> Ichimoku Kinkō Hyō
 
 **Signature**:
 `ichimoku (high: Series, low: Series, close: Series, tenkan: Int=None, kijun: Int=None, senkou: Int=None, include_chikou: bool=True, offset: Int=None, ** kwargs: DictLike ,) -> Tuple [ DataFrame, DataFrame ]`
@@ -1819,6 +1828,9 @@
 ---
 
 # kama (Overlap)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `KAMA` with `engine.persist` (call `lookup_indicator`).
+
 > Kaufman's Adaptive Moving Average
 
 **Signature**:
@@ -1847,7 +1859,7 @@
 
 ## Parameters
 - `close` (Series): close Series
-- `length` (int): The period. Default:10
+- `length` (int): The period. Default:14
 - `talib` (bool): If installed, use TA Lib. Default:True
 - `offset` (int): Post shift. Default:0
 - `angle` (bool): Returns the slope angle in radians. Default:False
@@ -1884,6 +1896,9 @@
 ---
 
 # mcgd (Overlap)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `McGinleyDynamic` with `engine.persist` (call `lookup_indicator`).
+
 > Mc Ginley Dynamic Indicator
 
 **Signature**:
@@ -1971,7 +1986,7 @@
 - `fillna` (value): pd.Data Frame.fillna(value)
 
 ## Returns
-- DataFrame: 1 column
+- Series: 1 column
 
 ---
 
@@ -2000,7 +2015,7 @@
 
 ## Parameters
 - `close` (Series): close Series
-- `length` (int): The period. Default:10
+- `length` (int): The period. Default:14
 - `offset` (int): Post shift. Default:0
 - `fillna` (value): pd.Data Frame.fillna(value)
 
@@ -2088,6 +2103,9 @@
 ---
 
 # supertrend (Overlap)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `SuperTrend` with `engine.persist` (call `lookup_indicator`).
+
 > Supertrend
 
 **Signature**:
@@ -2188,6 +2206,8 @@
 
 # vidya (Overlap)
 > Variable Index Dynamic Average
+
+> How it computes: an EMA whose factor is multiplied by |CMO| on every bar (`vidya = a·|cmo|·close + (1 − a·|cmo|)·vidya_prev`). When the CMO is near 0 it almost stops updating.
 
 **Signature**:
 `vidya (close: Series, length: Int=None, talib: bool=None, drift: Int=None, offset: Int=None, ** kwargs: DictLike ,) -> Series`
@@ -2445,6 +2465,8 @@
 # tos_stdevall (Statistics)
 > TD Ameritrade's Think or Swim Standard Deviation All
 
+> ⚠ **MSF: do not use this function in a strategy.** It fits one regression line over the last `length` bars of the input (the whole input without `length`) and returns values only for those bars, so a bar's value changes when a newer bar arrives: in the backtest every bar sees the end of the history.
+
 **Signature**:
 `tos_stdevall (close: Series, length: Int=None, stds: List=None, ddof: Int=None, offset: Int=None, ** kwargs: DictLike ,) -> DataFrame`
 
@@ -2528,6 +2550,8 @@
 
 # alphatrend (Trend)
 > Alpha Trend
+
+> How it computes: a line that, while momentum is above the threshold, only moves up (it keeps the previous value when the ATR band is lower) and otherwise only moves down. It carries its value across changes of direction.
 
 **Signature**:
 `alphatrend (open_: Series, high: Series, low: Series, close: Series, volume: Series=None, src: str=None, length: int=None, multiplier: IntFloat=None, threshold: IntFloat=None, lag: Int=None, mamode: str=None, talib: bool=None, offset: Int=None, ** kwargs: DictLike ,)`
@@ -2625,10 +2649,10 @@
 
 ## Parameters
 - `close` (Series): close Series
-- `p` (int): ATR and first stop period; see Note. Default:10for both modes
-- `x` (float): ATR scalar; see Note. Default:1or3
-- `q` (int): Second stop period; see Note. Default:9or20
-- `tvmode` (bool): Trading View mode. Default:True
+- `p` (int): ATR and first stop period. Default:10
+- `x` (float): ATR scalar. Default:3 (1 with `tvmode=True`). Pass it as a float (`x=2.0`): an int is ignored without warning and the default is used.
+- `q` (int): Second stop period. Default:20 (9 with `tvmode=True`). Pass it as a float (`q=12.0`): an int is ignored without warning and the default is used.
+- `tvmode` (bool): Trading View mode: only `tvmode=True` switches the defaults of `x` and `q` to 1 and 9. Default: not set (the book values, 3 and 20)
 - `mamode` (str): See help(ta.ma).
 - `offset` (int): Post shift. Default:0
 - `fillna` (value): pd.Data Frame.fillna(value)
@@ -2640,6 +2664,8 @@
 
 # decay (Trend)
 > Decay
+
+> How it computes: each value is the largest of 0, the input and the previous value decayed by `1/length` ("linear": minus `1/length`; "exp": times `1 − 1/length`). It carries the previous value forward with no window.
 
 **Signature**:
 `decay (close: Series, length: Int=None, mode: str=None, offset: Int=None, ** kwargs: DictLike ,) -> Series`
@@ -2753,6 +2779,9 @@
 ---
 
 # psar (Trend)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `ParabolicSAR` with `engine.persist` (call `lookup_indicator`).
+
 > Parabolic Stop and Reverse
 
 **Signature**:
@@ -2841,7 +2870,7 @@
 ## Parameters
 - `close` (Series): close Series
 - `length` (int): The period. Default:20
-- `smooth` (int): Super Smoother period. Default: ```20````
+- `smooth` (int): Super Smoother period. Default:20
 - `alpha` (float): Alpha weight. Default:0.04
 - `pi` (float): Ehlers's truncated value:3.14159. Default:3.14159
 - `sqrt2` (float): Ehlers's truncated value:1.414. Default:1.414
@@ -2910,6 +2939,9 @@
 ---
 
 # zigzag (Trend)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `ZigZag` with `engine.persist` (call `lookup_indicator`).
+
 > Zigzag
 
 **Signature**:
@@ -2926,7 +2958,7 @@
 - `fillna` (value): pd.Data Frame.fillna(value)
 
 ## Returns
-- DataFrame: 2 columns
+- DataFrame: 3 columns, with the default parameters: `ZIGZAGs_5.0%_10`, `ZIGZAGv_5.0%_10`, `ZIGZAGd_5.0%_10`
 
 ---
 
@@ -3217,7 +3249,7 @@
 - `fillna` (value): pd.Data Frame.fillna(value)
 
 ## Returns
-- DataFrame: 3 columns
+- Series: 1 column
 
 ---
 
@@ -3288,6 +3320,9 @@
 # Category: Volume
 
 # ad (Volume)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `AccuDist` with `engine.persist` (call `lookup_indicator`).
+
 > Accumulation/Distribution
 
 **Signature**:
@@ -3309,6 +3344,9 @@
 ---
 
 # adosc (Volume)
+
+> **MSF: it converges.** It is the difference of a fast and a slow EMA of the accumulation/distribution line, so where that running total starts cancels out: its memory is the memory of its EMAs. The library catalog assigns Chaikin to talipp `ChaikinOsc` (call `lookup_indicator`).
+
 > Accumulation/Distribution Oscillator
 
 **Signature**:
@@ -3332,6 +3370,9 @@
 ---
 
 # aobv (Volume)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `OBV` (or a DIY recipe) with `engine.persist` (call `lookup_indicator`).
+
 > Archer On Balance Volume
 
 **Signature**:
@@ -3463,6 +3504,8 @@
 ---
 
 # nvi (Volume)
+> ⚠ **MSF: path-dependent (cumulative) — do not use this pandas-ta function in a strategy.** It accumulates from the first row of the input, so it breaks under the live sliding window. Use the DIY recipe (`mindstrat://msf/examples`, Example 6) with `engine.persist`, and use it only relative to itself (vs its own average or its change), never against a fixed level.
+
 > Negative Volume Index
 
 **Signature**:
@@ -3482,6 +3525,9 @@
 ---
 
 # obv (Volume)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `OBV` with `engine.persist` (call `lookup_indicator`).
+
 > On Balance Volume
 
 **Signature**:
@@ -3500,6 +3546,8 @@
 ---
 
 # pvi (Volume)
+> ⚠ **MSF: path-dependent (cumulative) — do not use this pandas-ta function in a strategy.** It accumulates from the first row of the input, so it breaks under the live sliding window. Use the DIY recipe (`mindstrat://msf/examples`, Example 6) with `engine.persist`, and use it only relative to itself (vs its own average or its change), never against a fixed level.
+
 > Positive Volume Index
 
 **Signature**:
@@ -3575,6 +3623,8 @@
 ---
 
 # pvt (Volume)
+> ⚠ **MSF: path-dependent (cumulative) — do not use this pandas-ta function in a strategy.** It accumulates from the first row of the input, so it breaks under the live sliding window. Use the DIY recipe (`mindstrat://msf/examples`, Example 6) with `engine.persist`, and use it only relative to itself (vs its own average or its change), never against a fixed level.
+
 > Price-Volume Trend
 
 **Signature**:
@@ -3651,6 +3701,9 @@
 ---
 
 # vwap (Volume)
+
+> ⚠ **MSF: path-dependent — do not use this pandas-ta function in a strategy.** It recomputes from the first row of the input, so it breaks under the live sliding window. Use talipp `VWAP`, started anew at each session with `engine.persist` (call `lookup_indicator`).
+
 > Volume Weighted Average Price
 
 **Signature**:

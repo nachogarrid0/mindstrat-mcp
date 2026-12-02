@@ -40,7 +40,7 @@ Open a new terminal afterwards so it lands on your PATH.
 
 ## What you get
 
-**56 tools**, grouped by the screen they drive: Market Assets, the Strategy Creator, the Optimizer, the Strategy Manager, portfolios and live trading. They call the same endpoints the app's own screens call, so the app owns every result — nothing here recomputes a metric.
+**59 tools**, grouped by the screen they drive: Market Assets, the Strategy Creator, the Optimizer, the Strategy Manager, portfolios and live trading. They call the same endpoints the app's own screens call, so the app owns every result — nothing here recomputes a metric.
 
 **The manual**, which is the part that matters for writing strategies. The agent reads it on demand:
 
@@ -52,7 +52,7 @@ Open a new terminal afterwards so it lands on your PATH.
 | `mindstrat://msf/canon` | The binding structure of a strategy and the full engine API |
 | `mindstrat://msf/runtime-constraints` | What the runtime rejects, and why |
 | `mindstrat://msf/template` | The annotated skeleton |
-| `mindstrat://msf/examples` | Four complete worked strategies |
+| `mindstrat://msf/examples` | Nine complete worked strategies |
 | `mindstrat://msf/visualization` | The chart series schema |
 | `mindstrat://tools` | The tool catalogue, by screen |
 
@@ -94,7 +94,7 @@ Both are explained in `mindstrat://settings`. The agent is told to read it.
 
 ## Live trading is off by default
 
-Deploying, stopping and resizing a live strategy are disabled unless you opt in explicitly, by setting `MINDSTRAT_MCP_ALLOW_LIVE=1` in the server's environment. Every one of them also requires a separate confirmation on the call itself.
+Deploying, stopping and resizing a live strategy, and moving its capital, are disabled unless you opt in explicitly, by setting `MINDSTRAT_MCP_ALLOW_LIVE=1` in the server's environment. Every one of them also requires a separate confirmation on the call itself.
 
 `environment="live"` trades real money on your own exchange account. `environment="demo"` paper-trades against the testnet.
 

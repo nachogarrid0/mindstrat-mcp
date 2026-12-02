@@ -1,457 +1,327 @@
-# MSF Strategy Library — Gold Standard Examples
-> Four progressive examples covering the typical complexity ranges of MSF strategies.
-> Each example builds on the previous one. Use them as templates — don't copy verbatim, adapt to the user's actual request.
+# MSF Strategy Library — Gold Standard Examples (MSF 1.1)
+
+> Nine complete MSF 1.1 strategies, from the simplest shape to multi-leg, lot-based and auxiliary-driven trading. Use them as templates: adapt to the user's request, don't copy verbatim. Every example runs in live and gives the same record whether the strategy runs on every tick, three times per tick or only when something can change. Each one also runs in the app's backtest. The API is the reference in `mindstrat://msf/canon` §0; mechanics are explained in the rest of the canon.
 
 ## Index
 
-1. **Example 1 — Simple pandas-ta only**: RSI + EMA crossover with TP/SL. No path-dependent indicators. The simplest valid MSF shape.
-2. **Example 2 — talipp + engine.persist**: SuperTrend (talipp) + RSI/ATR/ADX (pandas-ta) + macro filter via auxiliary 4H dataset. Shows the canonical path-dependent indicator pattern. Validated in backtest and currently running in live.
-3. **Example 3 — Pyramid + partial close**: SuperTrend (talipp) + EMA filter + multi-leg entry + partial close at TP1 + final close at TP2 or SL. Shows the multi-leg pattern with the mandatory `engine.is_long` re-checks after each `set_exit`.
-4. **Example 4 — DIY path-dependent indicator**: Heikin-Ashi built by hand with `engine.persist`, for path-dependent indicators talipp does not implement.
-
-> The closed-bars-only talipp feed and the `None`-padding pattern appear in full in Examples 2, 3 and 4 because each example is meant to be copied and run as a whole. The rule itself — and why it exists — is stated once in `msf_canon §7.3-7.4` and `runtime_constraints §5`; the examples show it, they do not re-argue it.
+1. **Example 1 — Scaled take-profits with a break-even**: EMA cross; half out at TP1, the rest at TP2, the stop moves to the entry when TP1 fills (`close(size_pct=…)`, `modify`).
+2. **Example 2 — DCA with one take-profit per lot**: RSI dips buy lots; each lot exits at its own TP (`close(lot=…, tp_pct=…)`); a whole-position stop follows the average.
+3. **Example 3 — Breakout triggers with a stop and a trailing**: Donchian breakout entries armed in the book on both sides (`buy`/`sell(when=…)`); the opposite trigger is cancelled on entry.
+4. **Example 4 — A decision on a faster auxiliary's bar (`bar=`)**: trade ADA 1h when a BTC 15m bar closes with an impulse; one decision per BTC bar.
+5. **Example 5 — Pyramid and partial in the book**: SuperTrend (talipp) entries; one pyramid leg on a trigger (`with_position=True`); a partial and a final take-profit that follow the average.
+6. **Example 6 — DIY path-dependent indicator (Heikin-Ashi)**: a path-dependent indicator talipp lacks, built with `engine.persist` on closed bars only.
+7. **Example 7 — DCA with periodic deposits**: fixed-amount buys on dips, a TP per lot, deposits on fixed days of the month (`engine.deposit`), and buys only while `engine.available` covers them.
+8. **Example 8 — ATR trailing with a session window**: entries only inside a UTC session read from the bar's time (never the clock); an ATR-sized trailing in the book.
+9. **Example 9 — A grid that re-arms itself**: entry triggers at fixed levels with `rearm=True`, a take-profit per lot and the daily order cap.
 
 ---
 
-## Example 1 — Simple pandas-ta only
+## Example 1 — Scaled take-profits with a break-even
 
-**Use case**: trend-following with RSI exits, no path-dependent indicators.
+MSF 1.1 · Library Example 1 — EMA cross entry at market; TP1/TP2/SL in the book; modify moves the stop to the entry when TP1 fills.
 
-**Indicators**:
-- RSI (pandas-ta, length 14): overbought/oversold for entries and exits.
-- EMA fast & slow (pandas-ta): trend filter.
+**Use case**: go long when the fast EMA crosses above the slow one. Half the position exits at TP1, the rest at TP2, and the stop moves to the entry price when TP1 fills.
 
-**Logic**:
-- BUY: RSI crosses below 30 (oversold) AND EMA fast > EMA slow (bullish trend).
-- SELL: RSI crosses above 70 (overbought) AND EMA fast < EMA slow.
-- Exit on opposite RSI cross OR fixed TP/SL.
-
-```python
-import pandas as pd
+```python msf-example:scaled_tp
 import numpy as np
+import pandas as pd
 import pandas_ta as ta
 from typing import Dict, Any
 
-# ────────────────────────────────────────────────────────────────
-# 1. PARAMETERS
-# ────────────────────────────────────────────────────────────────
-strategy_parameters: Dict[str, Any] = {
-    "rsi_length":      14,
-    "rsi_ob":          70.0,
-    "rsi_os":          30.0,
-    "ema_fast":        20,
-    "ema_slow":        50,
-    "takeProfitPerc":  2.0,
-    "stopLossPerc":    1.0,
-}
+msf_version = "1.1"
 
+strategy_parameters: Dict[str, Any] = {
+    "ema_fast": 12,
+    "ema_slow": 34,
+    "tp1_pct": 1.5,    # TP1: half of the position
+    "tp2_pct": 3.5,    # TP2: the rest
+    "sl_pct": 2.0,     # initial stop; moves to the entry when TP1 fills
+}
 strategy_options: Dict[str, Any] = {}
 auxiliary_datasets: Dict[str, str] = {}
-
 warmup_spec: Dict[str, Any] = {
-    "simple_windows": ["ema_fast", "ema_slow"],
-    "wilder_lengths": ["rsi_length"],
-    "epsilon": 0.001,
+    "simple_windows": [],
+    "wilder_lengths": ["ema_fast", "ema_slow"],   # two EMAs: fading memory, each length alone
+    "epsilon": 1e-8,
+    "auxiliary": {},
 }
 
-# ────────────────────────────────────────────────────────────────
-# 2. MAIN FUNCTION
-# ────────────────────────────────────────────────────────────────
-def trading_strategy(
-    data: pd.DataFrame,
-    data_aux: Dict[str, pd.DataFrame],
-    params: Dict[str, Any],
-    capital_cfg: Dict[str, Any],
-    engine,
-) -> Dict[str, Any]:
 
-    # Unpack
-    rsi_len  = int(params["rsi_length"])
-    rsi_ob   = float(params["rsi_ob"])
-    rsi_os   = float(params["rsi_os"])
-    ema_fast = int(params["ema_fast"])
-    ema_slow = int(params["ema_slow"])
-    tp_pct   = float(params["takeProfitPerc"]) / 100.0
-    sl_pct   = float(params["stopLossPerc"])  / 100.0
-
-    # Indicators (pandas-ta inline, vectorized → LOCAL numpy arrays).
-    # NEVER assign to data[...] — the optimizer reuses this DataFrame across
-    # trials; mutation breaks shared-memory backing. See runtime_constraints.md §6.
-    rsi   = ta.rsi(data["close"], length=rsi_len).to_numpy()
-    ema_f = ta.ema(data["close"], length=ema_fast).to_numpy()
-    ema_s = ta.ema(data["close"], length=ema_slow).to_numpy()
-
-    # NumPy extraction (OHLCV only — read-only views are free)
+def trading_strategy(data, data_aux, params, capital_cfg, engine):
+    fast = ta.ema(data["close"], length=int(params["ema_fast"])).to_numpy()
+    slow = ta.ema(data["close"], length=int(params["ema_slow"])).to_numpy()
     o = data["open"].values
     h = data["high"].values
     l = data["low"].values
     c = data["close"].values
-    tms = (data["time"] if "time" in data.columns else data["open_time"]).values
-    n = len(data)
+    t = data["open_time"].values
 
-    # Vectorized signals
-    cross_below_os = np.r_[False, (rsi[1:] <= rsi_os)  & (rsi[:-1] >  rsi_os)]
-    cross_above_ob = np.r_[False, (rsi[1:] >= rsi_ob)  & (rsi[:-1] <  rsi_ob)]
-    bull = ema_f > ema_s
-    bear = ema_f < ema_s
-
-    buy_signal       = cross_below_os & bull
-    sell_signal      = cross_above_ob & bear
-    exit_long_signal = cross_above_ob
-    exit_short_signal= cross_below_os
-
-    # Bar loop
-    for i in range(1, n):
-
-        engine.on_bar(
-            bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])),
-            time=int(tms[i]),
-        )
-
-        # Signal-based exits
-        if engine.is_long and exit_long_signal[i-1]:
-            engine.close(signal="EXIT_LONG_RSI")
-        elif engine.is_short and exit_short_signal[i-1]:
-            engine.close(signal="EXIT_SHORT_RSI")
-
-        # Entries (only when flat — TP/SL may have closed via on_bar)
-        if buy_signal[i-1] and engine.is_flat:
-            engine.buy(signal="BUY")
-            engine.set_exit(
-                tp=engine.avg_cost * (1 + tp_pct),
-                sl=engine.avg_cost * (1 - sl_pct),
-            )
-        elif sell_signal[i-1] and engine.is_flat:
-            engine.sell(signal="SELL")
-            engine.set_exit(
-                tp=engine.avg_cost * (1 - tp_pct),
-                sl=engine.avg_cost * (1 + sl_pct),
-            )
-
-    # Visualization
-    return {
-        "series": [
-            {
-                "name": "RSI", "type": "line", "pane": 1,
-                "color": "#2962FF", "lineWidth": 2, "data": rsi,
-                "levels": [
-                    {"value": rsi_ob, "color": "#787B86", "style": "dashed", "label": "OB"},
-                    {"value": rsi_os, "color": "#787B86", "style": "dashed", "label": "OS"},
-                ],
-            },
-            {"name": "EMA fast", "type": "line", "pane": 0,
-             "color": "#FF6D00", "lineWidth": 2, "data": ema_f},
-            {"name": "EMA slow", "type": "line", "pane": 0,
-             "color": "#2962FF", "lineWidth": 2, "data": ema_s},
-        ]
-    }
+    for i in range(1, len(data)):
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(t[i]))
+        if i < 2:
+            continue
+        # The decision, on the closed bars [i-1] and [i-2]: a market entry at the open of i.
+        cross = fast[i - 1] > slow[i - 1] and fast[i - 2] <= slow[i - 2]
+        if engine.is_flat and cross:
+            engine.buy(signal="LONG")
+        # The exits, in the book: they fire on the tick the price crosses their level.
+        if not engine.is_flat:
+            engine.close(size_pct=50, tp_pct=float(params["tp1_pct"]), signal="TP1")
+            engine.close(tp_pct=float(params["tp2_pct"]), signal="TP2")
+            engine.close(sl_pct=float(params["sl_pct"]), signal="SL")
+            # The order first, then the modify: when TP1 fills, the SL moves to the entry.
+            engine.modify("SL", when_filled="TP1", sl_at="entry")
+    return {}
 ```
 
-**Notes for the AI**: this is the simplest valid MSF strategy. No talipp imports, no `engine.persist`, no padding pattern. Use this template when the user requests indicators that are all convergent (RSI, ATR, EMA, MACD, BB, etc.). If the user mentions any path-dependent indicator (SuperTrend, PSAR, OBV, VWAP, Heikin-Ashi, etc.), switch to Example 2.
+**What live does:**
+1. **The entry.** The cross is seen on `[i-1]`, so the entry goes out on the first tick of bar `i`, at its price (or mid-bar, if a book exit leaves the position flat inside a bar where the cross still holds).
+2. **The exits are armed in that same run.** `tp_pct` and `sl_pct` are computed from the `avg_cost` of that moment, which is already the entry's price. They stay fixed while the strategy requests the same thing: requesting them again on every run does not move them.
+3. **TP1** sells 50% of what was open when it was armed, on the tick the price reaches its level, at that tick's price.
+4. **The break-even.** TP1's fill applies the `modify`, and the SL moves to the entry price on that same tick. Here it cannot exit at once: TP1 fills above the entry.
+5. **TP2 and SL** close what is left. When one exits, the other dies with the trade.
+
+**In live's test harness:** 5 entries, 3 TP1, 2 TP2, 2 SL.
 
 ---
 
-## Example 2 — talipp + engine.persist with macro filter
+## Example 2 — DCA with one take-profit per lot
 
-**Use case**: SuperTrend-driven entries with RSI mid-exits, ADX gating, MA filter, and a macro-trend filter via auxiliary higher-timeframe dataset.
+MSF 1.1 · Library Example 2 — RSI dips buy lots; close(lot=…, tp_pct=…) per lot; a whole-position stop from the average.
 
-**Indicators**:
-- **SuperTrend** (**talipp**, path-dependent): trend flip detection.
-- RSI, ATR, ADX (pandas-ta): mid-exit triggers, volatility, trend strength.
-- MA on primary: trend filter at the bar level.
-- EMA on auxiliary 4H (pandas-ta inline): macro trend filter — bullish only if `aux2.close > aux2.EMA(macro_period)`.
+**Use case**: buy a lot every time the RSI crosses below a level, up to 4 lots. Each lot exits at its own TP, from its own price. A whole-position stop follows the average cost.
 
-**Logic**:
-- BUY: SuperTrend flips up (talipp `Trend.DOWN → Trend.UP`) AND close > MA AND ADX > threshold AND macro bullish.
-- SELL: mirror.
-- Mid-exits: RSI crossing below the `rsi_mid_long` (long) or above `rsi_mid_short` (short).
-- TP/SL: fixed percentage.
-
-```python
-import pandas as pd
+```python msf-example:dca_lots
 import numpy as np
+import pandas as pd
 import pandas_ta as ta
 from typing import Dict, Any
 
-# Talipp imports — ONLY because this strategy uses SuperTrend
-from talipp.indicators import SuperTrend
-from talipp.indicators.SuperTrend import Trend
-from talipp.ohlcv import OHLCV
+msf_version = "1.1"
 
-# ────────────────────────────────────────────────────────────────
-# 1. PARAMETERS
-# ────────────────────────────────────────────────────────────────
 strategy_parameters: Dict[str, Any] = {
-    "rsilength":          9,
-    "rsiOS":              39.0,
-    "rsiOB":              83.0,
-    "atr_period":         17,        # SuperTrend's ATR + pandas-ta ATR (shared)
-    "atr_multiplier":     1.15,      # SuperTrend mult
-    "takeProfitPerc":     0.0,       # 0 disables fixed TP
-    "stopLossPerc":       0.56,
-    "ma_period":          30,
-    "ma_source":          "open",
-    "adx_threshold":      7.0,
-    "adx_len":            2,
-    "adx_smoothing":      1,
-    "rsiMidExitLong":     22.0,
-    "rsiMidExitShort":    35.0,
-    "macro_ema_period":   44,
+    "rsi_length": 14,
+    "rsi_buy": 35.0,       # buy a lot when the RSI crosses below this level
+    "max_lots": 4,
+    "lot_tp_pct": 2.0,     # each lot exits at its own TP, from its own price
+    "stop_pct": 6.0,       # whole-position stop, from the average cost
+}
+strategy_options: Dict[str, Any] = {}
+auxiliary_datasets: Dict[str, str] = {}
+warmup_spec: Dict[str, Any] = {
+    "simple_windows": [],
+    "wilder_lengths": ["rsi_length"],   # RSI: Wilder smoother of per-bar gains and losses, the one that sets epsilon
+    "epsilon": 1e-8,
+    "auxiliary": {},
 }
 
-strategy_options: Dict[str, Any] = {
-    "ma_source": ["open", "high", "low", "close", "hl2", "hlc3", "ohlc4"],
+
+def open_lots(engine):
+    """Executed buys with something still open: each one is a lot."""
+    return [r for r in engine.entries
+            if r["type"] == "buy" and r["status"] == "executed" and r["remaining"]]
+
+
+def trading_strategy(data, data_aux, params, capital_cfg, engine):
+    rsi = ta.rsi(data["close"], length=int(params["rsi_length"])).to_numpy()
+    o = data["open"].values
+    h = data["high"].values
+    l = data["low"].values
+    c = data["close"].values
+    t = data["open_time"].values
+    level = float(params["rsi_buy"])
+
+    for i in range(1, len(data)):
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(t[i]))
+        if i < 2:
+            continue
+        crosses = rsi[i - 1] < level <= rsi[i - 2]
+        if crosses and len(open_lots(engine)) < int(params["max_lots"]):
+            engine.buy(signal="DCA")
+        if not engine.is_flat:
+            # One TP per lot: the lot's id comes from engine.entries, never from a local variable.
+            for lot in open_lots(engine):
+                engine.close(lot=lot["id"], tp_pct=float(params["lot_tp_pct"]), signal="TP")
+            # The whole-position stop follows the average: the request changes with every buy.
+            engine.close(sl=engine.avg_cost * (1 - float(params["stop_pct"]) / 100), signal="STOP")
+    return {}
+```
+
+**What live does:**
+1. **Every buy is a lot** (`remaining` > 0 in `engine.entries`). The strategy reads the open lots from the record on every run and never keeps them in variables.
+2. **`close(lot=…, tp_pct=…)`** arms an exit of that lot, with the percent from the lot's price. It closes only that lot, and its record says which one in `lots`. They are all named `TP`: there is one per anchor.
+3. **The stop follows the average.** `sl=engine.avg_cost * …` changes with every buy, so the request changes and the order is replaced. An `sl_pct` would not: it stays fixed while the request is the same.
+4. **When the stop exits** it closes everything open, and the lots' TPs die with their lots.
+5. **It can buy mid-bar.** `open_lots` counts what is open at the moment of the run. With 4 lots open, if a lot's TP or the stop exits mid-bar and the cross on `[i-1]` still holds, the run of that tick buys a new lot there, at that tick's price. To buy only at the open, count lots from records of earlier bars.
+
+**In live's test harness:** 18 buys, 7 lot TPs, 3 stops.
+
+---
+
+## Example 3 — Breakout triggers with a stop and a trailing
+
+MSF 1.1 · Library Example 3 — Donchian breakout entries armed in the book on both sides; cancel the opposite trigger on entry; SL + trailing.
+
+**Use case**: while flat, arm a buy if the price breaks the Donchian channel's top and a sell if it breaks the bottom. On entry, cancel the other one and arm a stop and a trailing.
+
+```python msf-example:breakout
+import numpy as np
+import pandas as pd
+from typing import Dict, Any
+
+msf_version = "1.1"
+
+strategy_parameters: Dict[str, Any] = {
+    "channel": 24,          # Donchian channel bars
+    "sl_pct": 1.5,
+    "trailing_pct": 2.0,
+}
+strategy_options: Dict[str, Any] = {}
+auxiliary_datasets: Dict[str, str] = {}
+warmup_spec: Dict[str, Any] = {
+    "simple_windows": ["channel"],   # the high and low of the last `channel` bars: finite memory
+    "wilder_lengths": [],
+    "epsilon": 1e-8,
+    "auxiliary": {},
 }
 
+
+def trading_strategy(data, data_aux, params, capital_cfg, engine):
+    channel = int(params["channel"])
+    upper = data["high"].rolling(channel).max().to_numpy()
+    lower = data["low"].rolling(channel).min().to_numpy()
+    o = data["open"].values
+    h = data["high"].values
+    l = data["low"].values
+    c = data["close"].values
+    t = data["open_time"].values
+
+    for i in range(1, len(data)):
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(t[i]))
+        if np.isnan(upper[i - 1]):
+            continue
+        if engine.is_flat:
+            # Entry triggers from the closed bars' channel: they fire on the tick the price breaks.
+            # When the channel changes, the order is replaced.
+            engine.buy(when=engine.above(float(upper[i - 1])), signal="BREAKOUT_UP")
+            engine.sell(when=engine.below(float(lower[i - 1])), signal="BREAKOUT_DOWN")
+        else:
+            # An entry trigger has no anchor: the other side is still armed. If it fired with the
+            # position open it would be an entry against the position (safe mode).
+            engine.cancel("BREAKOUT_DOWN" if engine.is_long else "BREAKOUT_UP")
+            # This runs on the entry's tick: the SL and the trailing are armed there.
+            engine.close(sl_pct=float(params["sl_pct"]), signal="SL")
+            engine.close(trailing_pct=float(params["trailing_pct"]), signal="TRAILING")
+    return {}
+```
+
+**What live does:**
+1. **Both entries live in the book** while flat. The level comes from the closed bars: when the channel changes, the request changes and the order is replaced, keeping its place in the book.
+2. **One fires on the tick the price crosses its level,** at market, at that tick's price.
+3. **The strategy runs on that same tick:** it sees the position open, cancels the other entry and arms the SL and the trailing, which are evaluated against that same tick.
+4. **The other entry must be cancelled.** If it fired, it would be an entry against the position: safe mode in live, `EngineError` in the backtest.
+5. **The trailing** starts at the entry price. On every tick it is checked first and then its extreme moves.
+
+**In live's test harness:** 34 long and 13 short entries; 30 trailing exits and 16 SL exits.
+
+**After a stop, the breakout is taken again on a later bar.** Each trigger fires once per bar (no `rearm`): if the SL fires on the bar of the entry, the strategy, now flat, requests `BREAKOUT_UP` again, but it is not armed until the next bar. That keeps live and the backtest on the same trades.
+
+---
+
+## Example 4 — A decision on a faster auxiliary's bar (bar=)
+
+MSF 1.1 · Library Example 4 — read data_aux's last row only on the forming row; bar=(key, open_time) for the auxiliary bar that just closed; guard the condition with the position.
+
+**Use case**: trade an asset (for example ADA 1h) and watch BTC on a faster interval (for example 15m). With the trend in favor, buy when a BTC bar closes with a strong rise. Exit with a TP and a SL as one OCO.
+
+```python msf-example:btc_impulse
+import numpy as np
+import pandas as pd
+import pandas_ta as ta
+from typing import Dict, Any
+
+msf_version = "1.1"
+
+strategy_parameters: Dict[str, Any] = {
+    "ema_trend": 50,
+    "impulse_pct": 0.8,   # a BTC bar that rises this much or more
+    "tp_pct": 2.0,
+    "sl_pct": 1.0,
+}
+strategy_options: Dict[str, Any] = {}
 auxiliary_datasets: Dict[str, str] = {
-    "dataset_2": "Macro-trend filter (typically a higher-timeframe of the same asset)",
+    "btc": "BTCUSDT in the same market; faster than the strategy's interval (for example 15m)",
 }
-
 warmup_spec: Dict[str, Any] = {
-    "simple_windows": ["ma_period"],
-    "wilder_lengths": [
-        "rsilength",
-        "atr_period",                          # covers BOTH pandas-ta ATR AND talipp SuperTrend
-        ("adx_len", "adx_smoothing"),
-    ],
-    "epsilon": 0.001,
-    "auxiliary": {
-        "dataset_2": {
-            "simple_windows": ["macro_ema_period"],
-            "wilder_lengths": [],
-        },
-    },
+    "simple_windows": [],
+    "wilder_lengths": ["ema_trend"],   # EMA: fading memory
+    "epsilon": 1e-8,
+    # BTC: only its last two closed bars, which the minimum window already gives; its own epsilon anyway.
+    "auxiliary": {"btc": {"simple_windows": [], "wilder_lengths": [], "epsilon": 1e-8}},
 }
 
-def compute_source(df: pd.DataFrame, key: str) -> pd.Series:
-    if key == "hl2":  return (df["high"] + df["low"]) / 2.0
-    if key == "hlc3": return (df["high"] + df["low"] + df["close"]) / 3.0
-    if key == "ohlc4":return (df["open"] + df["high"] + df["low"] + df["close"]) / 4.0
-    return df[key]
 
-# ────────────────────────────────────────────────────────────────
-# 2. MAIN FUNCTION
-# ────────────────────────────────────────────────────────────────
-def trading_strategy(
-    data: pd.DataFrame,
-    data_aux: Dict[str, pd.DataFrame],
-    params: Dict[str, Any],
-    capital_cfg: Dict[str, Any],
-    engine,
-) -> Dict[str, Any]:
-
-    # ── Validate essential auxiliary ──
-    if "dataset_2" not in data_aux or data_aux["dataset_2"].empty:
-        raise ValueError(
-            "This strategy requires dataset_2 (macro-trend filter). "
-            "Select an auxiliary dataset in the UI."
-        )
-
-    # ── Unpack ──
-    rsi_len   = int(params["rsilength"])
-    rsi_os    = float(params["rsiOS"])
-    rsi_ob    = float(params["rsiOB"])
-    atr_len   = int(params["atr_period"])
-    atr_mult  = float(params["atr_multiplier"])
-    tp_pct    = float(params["takeProfitPerc"]) / 100.0
-    sl_pct    = float(params["stopLossPerc"]) / 100.0
-    ma_len    = int(params["ma_period"])
-    ma_key    = params["ma_source"]
-    adx_th    = float(params["adx_threshold"])
-    adx_len   = int(params["adx_len"])
-    adx_smooth= int(params["adx_smoothing"])
-    rsi_mid_long  = float(params["rsiMidExitLong"])
-    rsi_mid_short = float(params["rsiMidExitShort"])
-    macro_len = int(params["macro_ema_period"])
-
-    # ── pandas-ta convergent indicators → LOCAL numpy arrays ──
-    # NEVER assign to data[...] — the optimizer reuses this DataFrame across
-    # trials; mutation breaks shared-memory backing. See runtime_constraints.md §6.
-    src_ma  = compute_source(data, ma_key)
-    rsi_arr = ta.rsi(data["close"], length=rsi_len).to_numpy()
-    atr_arr = ta.atr(data["high"], data["low"], data["close"], length=atr_len).to_numpy()
-    ma_arr  = src_ma.rolling(ma_len).mean().to_numpy()
-    adx_df  = ta.adx(data["high"], data["low"], data["close"],
-                     length=adx_len, lensig=adx_smooth)
-    adx_col = next(c for c in adx_df.columns if c.startswith("ADX_"))
-    adx_arr = adx_df[adx_col].to_numpy()
-
-    # ── Auxiliary indicator (macro EMA on dataset_2) ──
-    aux2 = data_aux["dataset_2"]
-    aux2_times = aux2["open_time"].values if "open_time" in aux2.columns else aux2["time"].values
-    aux2_close = aux2["close"].values
-    aux2_ema   = aux2["close"].ewm(span=macro_len, adjust=False).mean().values
-
-    # ── talipp path-dependent: SuperTrend via engine.persist ──
-    st = engine.persist(
-        "st_obj",
-        factory=lambda: SuperTrend(atr_period=atr_len, mult=atr_mult),
-    )
-    st_state = engine.persist("st_state", factory=lambda: {"last_t": -1})
-
-    # ── NumPy extraction (OHLCV only — read-only views are free) ──
+def trading_strategy(data, data_aux, params, capital_cfg, engine):
+    ema = ta.ema(data["close"], length=int(params["ema_trend"])).to_numpy()
     o = data["open"].values
     h = data["high"].values
     l = data["low"].values
     c = data["close"].values
-    tms = data["open_time"].values if "open_time" in data.columns else data["time"].values
+    t = data["open_time"].values
+    btc = data_aux.get("btc")
     n = len(data)
 
-    # ── Feed talipp — CLOSED BARS ONLY (forming-bar quarantine, see runtime_constraints.md §11) ──
-    n_closed = n - 1   # exclude the forming bar (data.iloc[n-1])
-    last_t = st_state["last_t"]
-    if last_t > 0:
-        new_idx_check = int(np.searchsorted(tms[:n_closed], last_t, side="right"))
-        if new_idx_check == 0:
-            engine.custom.pop("st_obj", None)
-            engine.custom.pop("st_state", None)
-            st = engine.persist("st_obj",
-                                factory=lambda: SuperTrend(atr_period=atr_len, mult=atr_mult))
-            st_state = engine.persist("st_state", factory=lambda: {"last_t": -1})
-            last_t = -1
-
-    if last_t < 0:
-        for i in range(n_closed):                # NOT range(n) — forming bar excluded
-            st.add(OHLCV(open=float(o[i]), high=float(h[i]),
-                         low=float(l[i]), close=float(c[i])))
-        if n_closed > 0:
-            st_state["last_t"] = int(tms[n_closed - 1])
-    else:
-        new_idx = int(np.searchsorted(tms[:n_closed], last_t, side="right"))
-        if new_idx < n_closed:
-            for i in range(new_idx, n_closed):
-                st.add(OHLCV(open=float(o[i]), high=float(h[i]),
-                             low=float(l[i]), close=float(c[i])))
-            st_state["last_t"] = int(tms[n_closed - 1])
-        # else: no new closed bars — no-op. NEVER st.update(forming bar).
-
-    # ── Build trend / st_value arrays aligned to `data` (length = n) ──
-    raw = list(st.output_values)                  # length = n_closed
-    if len(raw) < n_closed:
-        raw = [None] * (n_closed - len(raw)) + raw
-    else:
-        raw = raw[-n_closed:]
-    raw.append(None)                               # forming bar slot — indicator undefined
-    trend = np.array([
-        (1.0 if v.trend == Trend.UP else -1.0) if v is not None else np.nan
-        for v in raw
-    ], dtype=np.float64)
-    st_value = np.array([
-        v.value if v is not None else np.nan for v in raw
-    ], dtype=np.float64)
-
-    # ── Vectorized signals (length n; trend[n-1] is NaN, so flip_*[n-1] is False) ──
-    flip_up   = np.r_[False, (trend[1:] ==  1.0) & (trend[:-1] == -1.0)]
-    flip_down = np.r_[False, (trend[1:] == -1.0) & (trend[:-1] ==  1.0)]
-    buy_sig   = flip_up   & (c > ma_arr)
-    sell_sig  = flip_down & (c < ma_arr)
-
-    def crossunder(arr, thresh):
-        cu = (arr[:-1] > thresh) & (arr[1:] <= thresh)
-        return np.insert(cu, 0, False)
-    def crossover(arr, thresh):
-        co = (arr[:-1] < thresh) & (arr[1:] >= thresh)
-        return np.insert(co, 0, False)
-
-    exit_long_ob   = crossunder(rsi_arr, rsi_ob)
-    exit_short_os  = crossover(rsi_arr, rsi_os)
-    exit_long_mid  = crossunder(rsi_arr, rsi_mid_long)
-    exit_short_mid = crossover(rsi_arr, rsi_mid_short)
-
-    # ── Bar loop ──
     for i in range(1, n):
-
-        engine.on_bar(
-            bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])),
-            time=int(tms[i]),
-        )
-
-        # RSI exits
-        if engine.is_long and (exit_long_ob[i-1] or exit_long_mid[i-1]):
-            engine.close(signal="Close_BUY_RSI" if exit_long_ob[i-1] else "Close_BUY_RSI_Mid")
-        elif engine.is_short and (exit_short_os[i-1] or exit_short_mid[i-1]):
-            engine.close(signal="Close_SELL_RSI" if exit_short_os[i-1] else "Close_SELL_RSI_Mid")
-
-        # Macro filter via aux 4H
-        macro_idx = int(np.searchsorted(aux2_times, tms[i], side="right")) - 1
-        macro_bullish = (macro_idx >= 0) and (aux2_close[macro_idx] > aux2_ema[macro_idx])
-
-        # ADX gate
-        adx_ok = adx_arr[i-1] > adx_th
-
-        # BUY (only if flat + ADX ok + macro bullish)
-        if buy_sig[i-1] and adx_ok and macro_bullish:
-            if engine.is_short:
-                engine.close(signal="Close Short")
-            if engine.is_flat:
-                engine.buy(signal="BUY")
-                entry_price = engine.avg_cost
-                engine.set_exit(
-                    tp=entry_price * (1 + tp_pct) if tp_pct > 0 else None,
-                    sl=entry_price * (1 - sl_pct),
-                )
-
-        # SELL (only if flat + ADX ok + macro bearish)
-        elif sell_sig[i-1] and adx_ok and (not macro_bullish):
-            if engine.is_long:
-                engine.close(signal="Close Long")
-            if engine.is_flat:
-                engine.sell(signal="SELL")
-                entry_price = engine.avg_cost
-                engine.set_exit(
-                    tp=entry_price * (1 - tp_pct) if tp_pct > 0 else None,
-                    sl=entry_price * (1 + sl_pct),
-                )
-
-    # ── Visualization ──
-    return {
-        "series": [
-            {"name": "RSI", "type": "line", "pane": 1, "color": "#2962FF", "lineWidth": 2,
-             "data": rsi_arr,
-             "levels": [
-                 {"value": rsi_ob, "color": "#787B86", "style": "dashed", "label": "OB"},
-                 {"value": rsi_os, "color": "#787B86", "style": "dashed", "label": "OS"},
-                 {"value": rsi_mid_long,  "color": "#E91E63", "style": "dotted", "label": "Mid Long"},
-                 {"value": rsi_mid_short, "color": "#4CAF50", "style": "dotted", "label": "Mid Short"},
-             ]},
-            {"name": "MA", "type": "line", "pane": 0, "color": "#FF6D00", "lineWidth": 2, "data": ma_arr},
-            {"name": "ADX", "type": "line", "pane": 2, "color": "#E040FB", "lineWidth": 2,
-             "data": adx_arr,
-             "levels": [{"value": adx_th, "color": "#787B86", "style": "dashed", "label": "Threshold"}]},
-            {"name": "SuperTrend", "type": "line", "pane": 0, "color": "#26A69A", "lineWidth": 1, "data": st_value},
-        ]
-    }
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(t[i]))
+        # Only on the forming row: the last row of data_aux["btc"] is the last BTC bar that closed.
+        # In live the strategy runs when it closes, also in the middle of the primary bar.
+        # A backtest has to cut data_aux at each run.
+        if i == n - 1 and btc is not None and len(btc) >= 2 and engine.is_flat:
+            bo = btc["open"].values
+            bc = btc["close"].values
+            bt = btc["open_time"].values
+            # Only the BTC bar that closed within this primary bar (or right at its open): one the
+            # strategy already saw on an earlier bar does not buy (aux_bar_past) and would only add
+            # a not-executed record.
+            btc_interval = int(bt[-1] - bt[-2])
+            fresh = bt[-1] + btc_interval >= t[i]
+            trend = c[i - 1] > ema[i - 1]
+            if fresh and trend and bc[-1] >= bo[-1] * (1 + float(params["impulse_pct"]) / 100):
+                # bar=: the key is that BTC bar. Requested again on another run, it does not repeat.
+                engine.buy(signal="BTC_IMPULSE", bar=("btc", int(bt[-1])))
+        if not engine.is_flat:
+            engine.close(tp_pct=float(params["tp_pct"]), sl_pct=float(params["sl_pct"]), signal="EXIT")
+    return {}
 ```
 
-**Notes for the AI**:
-- The talipp SuperTrend object is created via `engine.persist("st_obj", factory=...)` — never at module level (the validator rejects). The state dict `engine.persist("st_state", ...)` tracks `last_t` for the add+update pattern.
-- The window-slid guard (block before `if last_t < 0`) handles the live edge case where the rolling window slid past `last_t`. In backtest it never triggers (single-shot full-history call) — the guard is defensive code for live.
-- The padding pattern (`if len(raw) < n: pad else: slice`) is MANDATORY. Without it the strategy passes backtest but crashes in live with a numpy broadcast error.
-- The `engine.set_exit(tp=...)` fires `_check_tp_sl` immediately. If the entry bar already crossed TP/SL, the engine auto-closes inside `set_exit`. Subsequent engine actions (none in this example) would need to re-check `engine.is_long`.
+**What live does:**
+1. **The strategy runs when each BTC bar closes,** also in the middle of the primary bar. `data_aux["btc"]` holds the bars closed by that moment, and the last one just closed.
+2. **`bar=("btc", open_time)`:** the buy's key is that BTC bar. Two BTC impulse bars within the same primary bar are two requests; the same bar requested again does not repeat.
+3. **It requests only the bar that just closed.** A bar the strategy already saw on an earlier primary bar does not buy (`aux_bar_past`), and requesting it only adds a not-executed record that stays in memory for the life of the strategy. The `fresh` condition prevents it.
+   **A deferred buy:** an impulse bar that closes with the position open is not requested (`is_flat` is false). If the TP or the SL closes the position within the same primary bar, that tick's run still sees it as `fresh` and requests it: it is created, at the price after the exit.
+4. **`engine.is_flat` guards the condition.** Without it, every impulse bar would add to the position.
+5. **Warmup BTC bars and late ones do not buy** (`aux_bar_late`).
+6. **`tp_pct` and `sl_pct` in the same request** form an OCO.
 
-Use this template when the user requests SuperTrend, ParabolicSAR, OBV, session VWAP, Heikin-Ashi, Renko, ZigZag, Ichimoku — any path-dependent indicator. The pandas-ta indicators (RSI, ATR, ADX, etc.) live alongside in the same strategy.
+**Limits of the `fresh` condition:** it measures BTC's interval from the last two bars, so it does not work with monthly bars or with a gap in the auxiliary (use a parameter with the interval there). And on a primary bar with no trades, the BTC bar is seen only on the next one: there `fresh` is false and it skips a buy that would have been created. Hypothesis, not measured: it happens on illiquid markets.
+
+**In live's test harness:** 34 entries, 16 TP, 17 SL. The harness gives BTC 4h bars (slower than the primary): it exercises `bar=` and the `fresh` condition, not the mid-bar run.
 
 ---
 
-## Example 3 — Pyramid + partial close
+## Example 5 — Pyramid and partial in the book
 
-**Use case**: scaled-in trades. Initial entry on signal, add a pyramid leg if price moves favorably, partial close at TP1, full close at TP2 or SL.
+MSF 1.1 · Library Example 5 — SuperTrend (talipp) entries; one pyramid leg on an entry trigger with with_position; TP1 partial and TP2 that follow the average; signal exit at market with the guard.
 
-**Indicators**:
-- SuperTrend (talipp) for entry signals.
-- EMA fast / slow (pandas-ta) for trend filter.
+**Use case**: scale in and out of a trend trade.
+- Entry at market on a SuperTrend flip in the direction of the slow EMA.
+- One pyramid leg, as a trigger in the book, if the price moves `pyramid_pct` in favor of the first entry before any partial; once a partial exists, the trigger is cancelled. The pyramid is armed only when its level is below TP1 (`pyramid_pct < tp1_pct`): otherwise the price can only reach it after the partial.
+- Half of the position at TP1 and the rest at TP2, both from the average cost, and a stop that follows the average.
+- An exit at market on the opposite flip.
 
-**Logic**:
-- Initial entry: SuperTrend flip + close above EMA slow (long) or below (short).
-- After entry: if price moves +`pyramid_threshold_pct` favorable, add a 50% pyramid leg. Re-set SL based on new weighted avg_cost.
-- Manual TP1 detection (the engine's TP would do a FULL close, not partial): `engine.close(size=qty/2, signal="PARTIAL_TP1")` when H/L crosses tp1.
-- After partial: `set_exit(tp=tp2, sl=...)` so the engine auto-closes the remainder at tp2 (full close OK because it's the remaining qty).
-
-**Critical pattern**: every `engine.set_exit` may auto-close intra-bar via the hook. Re-check `engine.is_long` / `engine.is_short` before each subsequent action.
-
-```python
-import pandas as pd
+```python msf-example:pyramid_partial
 import numpy as np
+import pandas as pd
 import pandas_ta as ta
 from typing import Dict, Any
 
@@ -459,263 +329,308 @@ from talipp.indicators import SuperTrend
 from talipp.indicators.SuperTrend import Trend
 from talipp.ohlcv import OHLCV
 
-# ────────────────────────────────────────────────────────────────
-# 1. PARAMETERS
-# ────────────────────────────────────────────────────────────────
-strategy_parameters: Dict[str, Any] = {
-    "ema_fast":               3,
-    "ema_slow":               8,
-    "atr_period":             3,
-    "atr_multiplier":         1.0,
-    # Pyramid + partial close
-    "pyramid_threshold_pct":  0.15,
-    "pyramid_leg_size_pct":   50.0,
-    "tp1_pct":                0.30,
-    "tp2_pct":                0.60,
-    "stopLossPerc":           0.30,
-    "exit_on_flip":           True,
-}
+msf_version = "1.1"
 
+strategy_parameters: Dict[str, Any] = {
+    "ema_slow":       20,
+    "atr_period":     5,
+    "atr_multiplier": 1.5,
+    "pyramid_pct":    0.4,     # the pyramid fires this far in favor of the first entry
+    "pyramid_size":   50.0,    # percent of the first entry's size
+    "tp1_pct":        0.8,
+    "tp2_pct":        1.6,
+    "sl_pct":         0.8,
+}
 strategy_options: Dict[str, Any] = {}
 auxiliary_datasets: Dict[str, str] = {}
-
 warmup_spec: Dict[str, Any] = {
-    "simple_windows": ["ema_fast", "ema_slow"],
-    "wilder_lengths": ["atr_period"],
-    "epsilon": 0.001,
+    "simple_windows": [],
+    "wilder_lengths": ["ema_slow",                    # EMA: fading memory
+                       ("atr_period", "atr_period")],  # SuperTrend: its ATR, repeated (its trend state resets on each flip)
+    "epsilon": 1e-8,
+    "auxiliary": {},
 }
 
-# ────────────────────────────────────────────────────────────────
-# 2. MAIN FUNCTION
-# ────────────────────────────────────────────────────────────────
-def trading_strategy(
-    data: pd.DataFrame,
-    data_aux: Dict[str, pd.DataFrame],
-    params: Dict[str, Any],
-    capital_cfg: Dict[str, Any],
-    engine,
-) -> Dict[str, Any]:
 
-    # Unpack
-    ema_fast_len = int(params["ema_fast"])
-    ema_slow_len = int(params["ema_slow"])
-    atr_len      = int(params["atr_period"])
-    atr_mult     = float(params["atr_multiplier"])
-    pyr_th       = float(params["pyramid_threshold_pct"]) / 100.0
-    pyr_size     = float(params["pyramid_leg_size_pct"])  / 100.0
-    tp1_pct      = float(params["tp1_pct"])  / 100.0
-    tp2_pct      = float(params["tp2_pct"])  / 100.0
-    sl_pct       = float(params["stopLossPerc"]) / 100.0
-    exit_on_flip = bool(params["exit_on_flip"])
+def last_executed(engine):
+    """Most recent executed operation in engine.entries, or None."""
+    for r in reversed(engine.entries):
+        if r["status"] == "executed":
+            return r
+    return None
 
-    # pandas-ta indicators → LOCAL numpy arrays.
-    # NEVER assign to data[...] — the optimizer reuses this DataFrame across
-    # trials; mutation breaks shared-memory backing. See runtime_constraints.md §6.
-    ema_f = ta.ema(data["close"], length=ema_fast_len).to_numpy()
-    ema_s = ta.ema(data["close"], length=ema_slow_len).to_numpy()
 
-    # talipp via engine.persist
-    st = engine.persist(
-        "st_obj",
-        factory=lambda: SuperTrend(atr_period=atr_len, mult=atr_mult),
-    )
+def trade_records(engine):
+    """Every record of the open trade (entries, closes, not-executed requests), oldest first."""
+    if engine.is_flat:
+        return []
+    out, held = [], engine.qty
+    tol = 1e-9 * max(engine.qty, 1e-12)
+    for r in reversed(engine.entries):
+        out.append(r)
+        if r["type"] == "close":
+            held += sum(r["lots"].values()) if r["lots"] else 0.0
+        elif r["status"] == "executed":
+            held -= r["size"]
+            if held <= tol:
+                break
+    return out[::-1]
+
+
+def trading_strategy(data, data_aux, params, capital_cfg, engine):
+    atr_len = int(params["atr_period"])
+    atr_mult = float(params["atr_multiplier"])
+    pyr = float(params["pyramid_pct"]) / 100.0
+    pyr_size = float(params["pyramid_size"]) / 100.0
+    tp1 = float(params["tp1_pct"]) / 100.0
+    tp2 = float(params["tp2_pct"]) / 100.0
+    sl = float(params["sl_pct"]) / 100.0
+
+    ema_s = ta.ema(data["close"], length=int(params["ema_slow"])).to_numpy()
+
+    st = engine.persist("st_obj", factory=lambda: SuperTrend(atr_period=atr_len, mult=atr_mult))
     st_state = engine.persist("st_state", factory=lambda: {"last_t": -1})
 
-    # NumPy extraction (OHLCV only — read-only views are free)
     o = data["open"].values
     h = data["high"].values
     l = data["low"].values
     c = data["close"].values
-    tms = data["open_time"].values if "open_time" in data.columns else data["time"].values
+    tms = data["open_time"].values
     n = len(data)
 
-    # Feed talipp — CLOSED BARS ONLY (forming-bar quarantine, runtime_constraints.md §11)
-    n_closed = n - 1   # exclude forming bar (data.iloc[n-1])
+    # talipp: closed bars only, with the reset after a window slide.
+    n_closed = n - 1
     last_t = st_state["last_t"]
-    if last_t > 0:
-        new_idx_check = int(np.searchsorted(tms[:n_closed], last_t, side="right"))
-        if new_idx_check == 0:
-            engine.custom.pop("st_obj", None)
-            engine.custom.pop("st_state", None)
-            st = engine.persist("st_obj",
-                                factory=lambda: SuperTrend(atr_period=atr_len, mult=atr_mult))
-            st_state = engine.persist("st_state", factory=lambda: {"last_t": -1})
-            last_t = -1
+    if last_t > 0 and int(np.searchsorted(tms[:n_closed], last_t, side="right")) == 0:
+        engine.custom.pop("st_obj", None)
+        engine.custom.pop("st_state", None)
+        st = engine.persist("st_obj", factory=lambda: SuperTrend(atr_period=atr_len, mult=atr_mult))
+        st_state = engine.persist("st_state", factory=lambda: {"last_t": -1})
+        last_t = -1
+    start = 0 if last_t < 0 else int(np.searchsorted(tms[:n_closed], last_t, side="right"))
+    for k in range(start, n_closed):
+        st.add(OHLCV(open=float(o[k]), high=float(h[k]), low=float(l[k]), close=float(c[k])))
+    if n_closed > 0:
+        st_state["last_t"] = int(tms[n_closed - 1])
 
-    if last_t < 0:
-        for i in range(n_closed):                # NOT range(n)
-            st.add(OHLCV(open=float(o[i]), high=float(h[i]),
-                         low=float(l[i]), close=float(c[i])))
-        if n_closed > 0:
-            st_state["last_t"] = int(tms[n_closed - 1])
-    else:
-        new_idx = int(np.searchsorted(tms[:n_closed], last_t, side="right"))
-        if new_idx < n_closed:
-            for i in range(new_idx, n_closed):
-                st.add(OHLCV(open=float(o[i]), high=float(h[i]),
-                             low=float(l[i]), close=float(c[i])))
-            st_state["last_t"] = int(tms[n_closed - 1])
-        # else: no new closed bars — no-op. NEVER st.update(forming bar).
+    raw = list(st.output_values)
+    raw = [None] * (n_closed - len(raw)) + raw if len(raw) < n_closed else raw[-n_closed:]
+    raw.append(None)
+    trend = np.array([(1.0 if v.trend == Trend.UP else -1.0) if v is not None else np.nan
+                      for v in raw], dtype=np.float64)
+    st_value = np.array([v.value if v is not None else np.nan for v in raw], dtype=np.float64)
 
-    # Build trend array (length n; forming-bar slot = None)
-    raw = list(st.output_values)                  # length = n_closed
-    if len(raw) < n_closed:
-        raw = [None] * (n_closed - len(raw)) + raw
-    else:
-        raw = raw[-n_closed:]
-    raw.append(None)                              # forming bar slot
-    trend = np.array([
-        (1.0 if v.trend == Trend.UP else -1.0) if v is not None else np.nan
-        for v in raw
-    ], dtype=np.float64)
-    st_value = np.array([
-        v.value if v is not None else np.nan for v in raw
-    ], dtype=np.float64)
+    flip_up = np.r_[False, (trend[1:] == 1.0) & (trend[:-1] == -1.0)]
+    flip_down = np.r_[False, (trend[1:] == -1.0) & (trend[:-1] == 1.0)]
 
-    # Vectorized signals (trend[n-1] is NaN, so flip_*[n-1] is False)
-    flip_up   = np.r_[False, (trend[1:] ==  1.0) & (trend[:-1] == -1.0)]
-    flip_down = np.r_[False, (trend[1:] == -1.0) & (trend[:-1] ==  1.0)]
-    bull = c > ema_s
-    bear = c < ema_s
-    buy_sig  = flip_up   & bull
-    sell_sig = flip_down & bear
-
-    # Helpers to count fills of the current trade (resets in _complete_trade)
-    def n_entries(side: str) -> int:
-        return len([f for f in engine._fills if f["type"] == side])
-    def n_closes() -> int:
-        return len([f for f in engine._fills if f["type"] == "close"])
-
-    # Bar loop
     for i in range(1, n):
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(tms[i]))
 
-        engine.on_bar(
-            bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])),
-            time=int(tms[i]),
-        )
+        # The exit on the opposite flip, at market, decided on [i-1]: only if the last executed
+        # operation is from an earlier bar (live runs this bar more than once).
+        last = last_executed(engine)
+        can_manage = last is not None and int(last["time"]) < int(tms[i])
+        if can_manage and engine.is_long and flip_down[i - 1]:
+            engine.close(signal="FLIP_EXIT")
+        elif can_manage and engine.is_short and flip_up[i - 1]:
+            engine.close(signal="FLIP_EXIT")
 
-        # Flip exit (if enabled)
-        if exit_on_flip:
-            if engine.is_long and flip_down[i-1]:
-                engine.close(signal="Close_BUY_Flip")
-            elif engine.is_short and flip_up[i-1]:
-                engine.close(signal="Close_SELL_Flip")
+        # Entries at market, decided on [i-1].
+        if engine.is_flat and flip_up[i - 1] and c[i - 1] > ema_s[i - 1]:
+            engine.buy(signal="LONG")
+        elif engine.is_flat and flip_down[i - 1] and c[i - 1] < ema_s[i - 1]:
+            engine.sell(signal="SHORT")
 
-        # ── Pyramid + partial close: LONG ──
-        # CRITICAL: every set_exit may auto-close intra-bar. Re-check
-        # engine.is_long before each subsequent action.
-        if engine.is_long:
-            n_buy = n_entries("buy")
-            n_cls = n_closes()
-            curr_price = float(c[i-1])
-
-            # Pyramid: add 1 leg when price moved +pyr_th from initial avg.
-            # Class-of-bug guard (system_prompt rule 14b): every block AFTER
-            # on_bar that depends on engine.is_long must be guarded by fill
-            # counters (n_buy, n_cls), not only by is_long. Position state
-            # alone cannot distinguish "leg-1 open, no partial yet" from
-            # "leg-1+leg-2, partial done, 50% remaining" — both have is_long
-            # = True. In live (per-tick), intermediate states are reachable;
-            # in backtest (full H/L), they're not. Different orders unless
-            # the strategy guards on counters.
-            if n_buy == 1 and n_cls == 0:
-                move_pct = (curr_price - engine.avg_cost) / engine.avg_cost
-                if move_pct >= pyr_th:
-                    pyramid_size = engine._fills[0]["size"] * pyr_size
-                    engine.buy(size=pyramid_size, signal="PYRAMID_BUY")
-                    engine.set_exit(sl=engine.avg_cost * (1 - sl_pct))
-                    # set_exit may have auto-closed → re-check below
-
-            # Partial close at tp1 (manual — engine's TP would do FULL close)
-            if engine.is_long and n_cls == 0 and h[i-1] >= engine.avg_cost * (1 + tp1_pct):
-                engine.close(size=engine.qty * 0.5, signal="PARTIAL_TP1")
-                # Now set TP=tp2 so the engine auto-closes the remainder
-                engine.set_exit(
-                    tp=engine.avg_cost * (1 + tp2_pct),
-                    sl=engine.avg_cost * (1 - sl_pct),
-                )
-
-        # ── Pyramid + partial close: SHORT (mirror) ──
-        if engine.is_short:
-            n_sell = n_entries("sell")
-            n_cls  = n_closes()
-            curr_price = float(c[i-1])
-
-            # Same `n_cls == 0` guard as LONG branch — see comment above.
-            if n_sell == 1 and n_cls == 0:
-                move_pct = (engine.avg_cost - curr_price) / engine.avg_cost
-                if move_pct >= pyr_th:
-                    pyramid_size = engine._fills[0]["size"] * pyr_size
-                    engine.sell(size=pyramid_size, signal="PYRAMID_SELL")
-                    engine.set_exit(sl=engine.avg_cost * (1 + sl_pct))
-
-            if engine.is_short and n_cls == 0 and l[i-1] <= engine.avg_cost * (1 - tp1_pct):
-                engine.close(size=engine.qty * 0.5, signal="PARTIAL_TP1")
-                engine.set_exit(
-                    tp=engine.avg_cost * (1 - tp2_pct),
-                    sl=engine.avg_cost * (1 + sl_pct),
-                )
-
-        # ── Initial entries ──
-        # Only set SL initially. TP is set ONLY after the partial close (so the
-        # engine's TP fires the final close at tp2, not tp1).
-        if buy_sig[i-1]:
-            if engine.is_short:
-                engine.close(signal="Close Short")
-            if engine.is_flat:
-                engine.buy(signal="BUY")
-                engine.set_exit(sl=engine.avg_cost * (1 - sl_pct))
-        elif sell_sig[i-1]:
+        if engine.is_flat:
+            continue
+        # The stages of the trade come from the record, never from counters.
+        recs = trade_records(engine)
+        legs = [r for r in recs if r["type"] in ("buy", "sell") and r["status"] == "executed"]
+        partial_done = any(r["type"] == "close" and r["status"] == "executed" for r in recs)
+        side = 1.0 if engine.is_long else -1.0
+        avg = engine.avg_cost
+        # The pyramid: a trigger that only adds to this position, requested while the trade has one
+        # leg and no partial. Its level comes from the first entry's price.
+        if legs and len(legs) == 1 and not partial_done and pyr < tp1:
+            level = legs[0]["price"] * (1 + side * pyr)
+            when = engine.above(level) if engine.is_long else engine.below(level)
+            size = legs[0]["size"] * pyr_size
             if engine.is_long:
-                engine.close(signal="Close Long")
-            if engine.is_flat:
-                engine.sell(signal="SELL")
-                engine.set_exit(sl=engine.avg_cost * (1 + sl_pct))
+                engine.buy(when=when, with_position=True, size=size, signal="PYRAMID")
+            else:
+                engine.sell(when=when, with_position=True, size=size, signal="PYRAMID")
+        elif partial_done:
+            # Not requesting it does not remove it: an armed trigger stays until it fires,
+            # its trade closes or it is cancelled.
+            engine.cancel("PYRAMID")
+        # The exits, from the average as a price: after the pyramid the request changes and they move.
+        engine.close(size_pct=50, tp=avg * (1 + side * tp1), signal="TP1")
+        engine.close(tp=avg * (1 + side * tp2), signal="TP2")
+        engine.close(sl=avg * (1 - side * sl), signal="SL")
 
-    # Visualization
     return {
         "series": [
-            {"name": "EMA fast", "type": "line", "pane": 0, "color": "#FF6D00", "lineWidth": 1, "data": ema_f},
             {"name": "EMA slow", "type": "line", "pane": 0, "color": "#2962FF", "lineWidth": 1, "data": ema_s},
             {"name": "SuperTrend", "type": "line", "pane": 0, "color": "#26A69A", "lineWidth": 1, "data": st_value},
         ]
     }
 ```
 
-**Notes for the AI**:
-- The pattern uses `engine._fills` to count entries / closes within the current trade (resets to `[]` when the trade goes flat via `_complete_trade`). This is acceptable — `_fills` is the canonical way to detect leg-state without external counters.
-- The initial `engine.set_exit(sl=...)` has only SL. **Do not set `tp`** in the initial — the engine's TP fires a FULL close, which would skip the partial. Manual detection via `if h[i-1] >= avg*(1+tp1_pct)` is the only way to do partial close at a price level.
-- After the partial close, `engine.set_exit(tp=tp2, sl=...)` is set so the engine auto-closes the remainder at tp2. That's safe because at that point the remainder is the only qty left — full close at tp2 is what we want.
-- The `engine.is_long` re-check before the partial close branch is **mandatory**. Without it, when the pyramid's set_exit auto-closes intra-bar (e.g., if the bar's L crossed the new SL), the partial-close branch would call `engine.close(size=qty*0.5)` on a flat engine → `EngineError`.
-- Use this template when the user requests pyramid, scale-in, scale-out, partial close, multi-leg trades, or any combination where the position should add legs intra-trade and exit in stages.
+**Notes for the agent:**
+- **The stages come from the record.** `trade_records(engine)` returns every record of the open trade; `legs` are its executed entries, `partial_done` is true once the trade has an executed close. A rejected pyramid or a skipped entry can never desynchronize them.
+- **The pyramid is a trigger, not a decision on `c[i-1]`.** It fires on the tick the price reaches `pyramid_pct` from the first entry. `with_position=True` makes it add only to this trade; it dies with the trade. Once executed, the trade has two legs and it is no longer requested.
+- **Not requesting an order does not remove it.** Once the partial is in the record, the strategy cancels the pyramid: if it only stopped requesting it, the armed trigger could still fire after the partial.
+- **The exits follow the average because they are prices.** `tp=avg * …` changes after the pyramid, so the requests change and the orders are replaced; `size_pct=50` is then recomputed on what is open. A `tp_pct` would stay fixed at the first entry's average.
+- **On a tick that crosses both** TP1 and the pyramid level (a gap, or a coarse tick), the exit fires first and the pyramid enters after it, on the same tick and at the same price (exits before entry triggers); the cancel can only act from the next run. With fine ticks the price usually reaches the pyramid level first.
+- **The flip exit is at market,** guarded by the earlier-bar check: it is a decision on the closed bar.
 
 ---
 
-## Example 4 — DIY path-dependent indicator via `engine.persist` (Heikin-Ashi)
+## Example 6 — DIY path-dependent indicator (Heikin-Ashi)
 
-**Use case**: a path-dependent indicator the user requests is **NOT in the catalog** — neither pandas-ta safe (path-dependent) nor talipp 2.7.0 (gap). Canonical examples: Heikin-Ashi (any flavor), Renko bricks, custom hysteresis stops, regime detectors with cumulative volatility, session anchors. This template shows how to implement them correctly using `engine.persist` so they work uniformly in backtest and live (no sliding-window contamination).
+MSF 1.1 · Library Example 6 — a path-dependent indicator talipp lacks, computed on closed bars and cached by open_time; exits in the book.
 
-**Why not pandas-ta `ta.ha()`**: pandas-ta computes HA from index 0 of the input array. In live, the input array is a sliding window — index 0 keeps moving. The HA_open of bar 0 would be `(open + close) / 2` of THAT bar, but the REAL HA_open at that moment depends on the entire session before the window. Result: HA values drift between ticks, signals fire at wrong times. The DIY pattern below caches HA values keyed by `open_time`, computed cumulatively, so they stay correct across sliding windows.
+**Use case**: the user asks for a path-dependent indicator that is neither safe in pandas-ta nor available in talipp — Heikin-Ashi, Renko, hysteresis stops, cumulative regime detectors.
 
-**Strategy logic** (illustrative — adapt to user's actual ask):
-- HA color flip from red to green (HA close > HA open after being below) → BUY.
-- HA color flip from green to red → SELL.
-- TP/SL fixed percentage.
+**Why not `ta.ha()`**: pandas-ta computes Heikin-Ashi from the first row of the input. In live the input is a sliding window, so the first row moves and the values drift between runs. The recipe below computes each closed bar once from the previous one and caches it by `open_time`, so values are stable across runs; the forming bar has no value (NaN), like any path-dependent indicator.
 
-```python
+```python msf-example:heikin_ashi
 import pandas as pd
 import numpy as np
 import pandas_ta as ta
 from typing import Dict, Any
 
-# No talipp imports — this strategy uses a DIY path-dependent indicator instead.
+msf_version = "1.1"
 
-# ────────────────────────────────────────────────────────────────
-# 1. PARAMETERS
-# ────────────────────────────────────────────────────────────────
 strategy_parameters: Dict[str, Any] = {
-    "takeProfitPerc":  1.5,
-    "stopLossPerc":    0.8,
+    "tp_pct": 1.5,
+    "sl_pct": 0.8,
+    "ha_warmup_bars": 27,      # only sizes the live window: the seed of HA_open fades by half on each bar (0.5^27 < 1e-8)
+}
+
+strategy_options: Dict[str, Any] = {}
+auxiliary_datasets: Dict[str, str] = {}
+
+warmup_spec: Dict[str, Any] = {
+    "simple_windows": ["ha_warmup_bars"],   # a fading memory with a fixed factor (1/2): a parameter with its bars
+    "wilder_lengths": [],
+    "epsilon": 1e-8,
+}
+
+
+def trading_strategy(
+    data: pd.DataFrame,
+    data_aux: Dict[str, pd.DataFrame],
+    params: Dict[str, Any],
+    capital_cfg: Dict[str, Any],
+    engine,
+) -> Dict[str, Any]:
+
+    o = data["open"].values
+    h = data["high"].values
+    l = data["low"].values
+    c = data["close"].values
+    tms = data["open_time"].values
+    n = len(data)
+    n_closed = n - 1                         # the forming bar is never part of the indicator
+
+    # Cache keyed by open_time: computed once per closed bar, the same across live runs.
+    ha_cache: Dict[int, tuple] = engine.persist("ha_cache", factory=dict)
+    for k in range(n_closed):
+        t_k = int(tms[k])
+        if t_k in ha_cache:
+            continue
+        prev = ha_cache.get(int(tms[k - 1])) if k > 0 else None
+        ha_open = (prev[0] + prev[3]) / 2.0 if prev is not None else (o[k] + c[k]) / 2.0
+        ha_close = (o[k] + h[k] + l[k] + c[k]) / 4.0
+        ha_cache[t_k] = (ha_open, max(h[k], ha_open, ha_close), min(l[k], ha_open, ha_close), ha_close)
+
+    # Keep only the bars of the current window (bounded memory in live).
+    window = set(int(t) for t in tms[:n_closed])
+    for key in [key for key in ha_cache if key not in window]:
+        del ha_cache[key]
+
+    ha_open = np.array([ha_cache[int(t)][0] for t in tms[:n_closed]] + [np.nan], dtype=np.float64)
+    ha_close = np.array([ha_cache[int(t)][3] for t in tms[:n_closed]] + [np.nan], dtype=np.float64)
+
+    is_green = ha_close > ha_open
+    is_red = ha_close < ha_open
+    flip_to_green = np.r_[False, is_green[1:] & is_red[:-1]]
+    flip_to_red = np.r_[False, is_red[1:] & is_green[:-1]]
+
+    for i in range(1, n):
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(tms[i]))
+        if flip_to_green[i - 1] and engine.is_flat:
+            engine.buy(signal="HA_FLIP_GREEN")
+        elif flip_to_red[i - 1] and engine.is_flat:
+            engine.sell(signal="HA_FLIP_RED")
+        # TP and SL as one OCO in the book, from the entry price; the side sets their direction.
+        if not engine.is_flat:
+            engine.close(tp_pct=float(params["tp_pct"]), sl_pct=float(params["sl_pct"]), signal="TP_SL")
+
+    return {
+        "series": [
+            {"name": "HA Open", "type": "line", "pane": 0, "color": "#999999", "lineWidth": 1, "data": ha_open},
+            {"name": "HA Close", "type": "line", "pane": 0, "color": "#26A69A", "lineWidth": 2, "data": ha_close},
+        ]
+    }
+```
+
+### Adapting the recipe
+
+1. **Cache in `persist`**, keyed by `open_time` (or a sequence number, or a state dict — whatever the indicator needs).
+2. **Seed** the first bar without a cached predecessor with the indicator's start rule (Heikin-Ashi: `HA_open = (open + close) / 2`).
+3. **Size the warmup** so the seed has faded by the first live bar: the live window starts at the first bar of the window, not at the start of the history. Heikin-Ashi halves the seed's weight on each bar, so 27 bars bring it under 1e-8; declare them with a parameter in `simple_windows`. Without a `warmup_spec` the live window is 2 bars, and the live colors differ from the backtest on the first bars.
+4. **Recurse** over closed bars only: each new closed bar from the previous cached value.
+5. **Leave the forming bar undefined** (NaN): never compute it from its partial values.
+6. **Trim** the cache to the window, or it grows for the life of the strategy.
+
+For Renko, the cached value per bar is the brick state (price, direction). For a hysteresis stop, it is (stop level, consecutive favorable bars).
+
+**Cumulative indicators** (NVI, PVI, PVT): the cache is the running sum. A cumulative sum (NVI, PVI, PVT, OBV, AccuDist) never forgets where it started: live starts it at the window, the backtest at the history. Use it only relative to itself (vs its own moving average, or its change over N bars), never against a fixed level.
+
+### Anti-patterns
+
+- ❌ `ta.ha()` from pandas-ta: recomputed from the first row of a sliding window, so it drifts in live.
+- ❌ Computing or caching the forming bar: its values change from one run to the next.
+- ❌ Keeping only the last value when the signals are vectorized over the window.
+- ❌ No cache trim: memory grows for as long as the strategy runs.
+
+---
+
+## Example 7 — DCA with periodic deposits
+
+MSF 1.1 · Library Example 7 — fixed-amount buys on dips, a TP per lot in the book, deposits on fixed days of the month (`engine.deposit`), buys only while `engine.available` covers them.
+
+**Use case**: dollar-cost averaging on a spot account that receives new money twice a month.
+- Deposit `injection_usd` into the strategy's capital on days `injection_day_1` and `injection_day_2` of every month (UTC), once per date.
+- Buy `buy_usd` when the close is `dip_pct` below its EMA, at most once every `min_bars_between` bars, only while the available capital covers it.
+- Sell each lot at its own take-profit (`lot_tp_pct` above that lot's price), in the book.
+
+The strategy's capital is its budget: the initial capital set in the app plus every deposit, plus or minus what its trades made. Nothing is kept in `persist`.
+
+**Where each fact comes from**:
+- **The engine's record:** the deposits already made (`engine.capital_moves`), the open lots and the last buy (`engine.entries`), and what can still be spent (`engine.available`).
+- **The calendar reads the bar's time** (`open_time`), never the machine's clock.
+
+```python msf-example:dca_budget
+import pandas as pd
+import numpy as np
+import pandas_ta as ta
+from datetime import datetime, timezone
+from typing import Dict, Any
+
+msf_version = "1.1"
+
+strategy_parameters: Dict[str, Any] = {
+    "ema_length":       50,
+    "dip_pct":          1.0,
+    "buy_usd":          25.0,
+    "lot_tp_pct":       1.5,
+    "min_bars_between": 12,
+    "injection_usd":    50.0,
+    "injection_day_1":  7,
+    "injection_day_2":  22,
 }
 
 strategy_options: Dict[str, Any] = {}
@@ -723,14 +638,35 @@ auxiliary_datasets: Dict[str, str] = {}
 
 warmup_spec: Dict[str, Any] = {
     "simple_windows": [],
-    "wilder_lengths": [],
-    "epsilon": 0.001,
+    "wilder_lengths": ["ema_length"],                  # EMA: fading memory
+    "epsilon": 1e-8,
 }
 
 
-# ────────────────────────────────────────────────────────────────
-# 2. MAIN FUNCTION
-# ────────────────────────────────────────────────────────────────
+def to_datetime(t: int, unit: str) -> datetime:
+    """A bar's open_time as a UTC date: data of the bar, not the clock."""
+    return datetime.fromtimestamp(t / (1000.0 if unit == "ms" else 1.0), tz=timezone.utc)
+
+
+def injected_on(engine, day, unit: str) -> bool:
+    """Whether the strategy already made its deposit on this UTC date. Read from the record,
+    walking back from the newest move until an earlier date."""
+    for m in reversed(engine.capital_moves):
+        if to_datetime(int(m["time"]), unit).date() < day:
+            return False
+        if m["origin"] == "strategy" and m["signal"] == "INJECTION" and m["status"] == "executed":
+            return True
+    return False
+
+
+def last_buy_time(engine):
+    """The bar time of the last executed buy, or None."""
+    for r in reversed(engine.entries):
+        if r["type"] == "buy" and r["status"] == "executed":
+            return int(r["time"])
+    return None
+
+
 def trading_strategy(
     data: pd.DataFrame,
     data_aux: Dict[str, pd.DataFrame],
@@ -739,158 +675,232 @@ def trading_strategy(
     engine,
 ) -> Dict[str, Any]:
 
-    tp_pct = float(params["takeProfitPerc"]) / 100.0
-    sl_pct = float(params["stopLossPerc"])  / 100.0
+    dip      = float(params["dip_pct"]) / 100.0
+    buy_usd  = float(params["buy_usd"])
+    min_gap  = int(params["min_bars_between"])
+    days     = (int(params["injection_day_1"]), int(params["injection_day_2"]))
 
-    # NumPy extraction
+    ema = ta.ema(data["close"], length=int(params["ema_length"])).to_numpy()
+
     o = data["open"].values
     h = data["high"].values
     l = data["low"].values
     c = data["close"].values
-    tms = (data["time"] if "time" in data.columns else data["open_time"]).values
+    tms = data["open_time"].values
     n = len(data)
+    unit = "ms" if int(tms[-1]) > 10**12 else "s"          # backtest: seconds; live: milliseconds
+    bar_interval = int(tms[1] - tms[0]) if n > 1 else 0
 
-    # ── DIY path-dependent indicator via engine.persist ──
-    # Cache HA values keyed by open_time. In live, the same bar's HA persists
-    # across ticks (forming bar overrides itself, closed bars stay).
-    # In backtest the cache is fresh per call (engine.custom resets).
-    ha_cache: Dict[int, tuple] = engine.persist(
-        "ha_cache",
-        factory=lambda: {},
-    )
-
-    # 1) Seed: if first bar in window has no cached HA, compute from scratch.
-    #    "From scratch" means HA_open[0] = (o[0]+c[0])/2 — the standard HA seed.
-    #    In live this only happens on the very first tick (cold start).
-    t0 = int(tms[0])
-    if t0 not in ha_cache:
-        ha_close_0 = (o[0] + h[0] + l[0] + c[0]) / 4.0
-        ha_open_0  = (o[0] + c[0]) / 2.0
-        ha_high_0  = max(h[0], ha_open_0, ha_close_0)
-        ha_low_0   = min(l[0], ha_open_0, ha_close_0)
-        ha_cache[t0] = (ha_open_0, ha_high_0, ha_low_0, ha_close_0)
-
-    # 2) For each subsequent bar in window: if not cached, compute cumulatively
-    #    from the previous bar's HA. If cached, leave it (it's a closed bar
-    #    we've seen before in a prior tick).
     for i in range(1, n):
-        t_curr = int(tms[i])
-        t_prev = int(tms[i-1])
-        if t_curr in ha_cache:
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(tms[i]))
+        t = int(tms[i])
+
+        # The deposit: on its days of the month, once per date (the record says if it was made).
+        day = to_datetime(t, unit).date()
+        if day.day in days and not injected_on(engine, day, unit):
+            engine.deposit(float(params["injection_usd"]), signal="INJECTION")
+
+        # Each lot leaves at its own take-profit, in the book (one order per lot, all named LOT_TP).
+        if not engine.is_flat:
+            for r in engine.entries:
+                if r["type"] == "buy" and r["status"] == "executed" and r["remaining"] > 0:
+                    engine.close(lot=r["id"], tp_pct=float(params["lot_tp_pct"]), signal="LOT_TP")
+
+        # Buy on a dip, spaced in time, while the available capital covers it.
+        if np.isnan(ema[i - 1]):
             continue
-        prev_ha = ha_cache.get(t_prev)
-        if prev_ha is None:
-            # Edge case: prev bar not cached (gap in the data). Seed from scratch.
-            ha_open_i  = (o[i] + c[i]) / 2.0
-        else:
-            prev_ha_open, _, _, prev_ha_close = prev_ha
-            ha_open_i  = (prev_ha_open + prev_ha_close) / 2.0
-        ha_close_i = (o[i] + h[i] + l[i] + c[i]) / 4.0
-        ha_high_i  = max(h[i], ha_open_i, ha_close_i)
-        ha_low_i   = min(l[i], ha_open_i, ha_close_i)
-        ha_cache[t_curr] = (ha_open_i, ha_high_i, ha_low_i, ha_close_i)
+        last_buy_t = last_buy_time(engine)
+        spaced = last_buy_t is None or (t - last_buy_t) >= min_gap * bar_interval
+        if spaced and max(0.0, engine.available) >= buy_usd and c[i - 1] <= ema[i - 1] * (1 - dip):
+            engine.buy(size=buy_usd / float(o[i]), signal="DCA_BUY")
 
-    # 3) The FORMING bar (last one) MUST be re-computed every tick — its OHLC
-    #    changes within the same minute as new ticks come in. Override the cache.
-    t_form = int(tms[n-1])
-    prev_ha = ha_cache.get(int(tms[n-2])) if n > 1 else None
-    if prev_ha is not None:
-        prev_ha_open, _, _, prev_ha_close = prev_ha
-        ha_open_form = (prev_ha_open + prev_ha_close) / 2.0
-    else:
-        ha_open_form = (o[n-1] + c[n-1]) / 2.0
-    ha_close_form = (o[n-1] + h[n-1] + l[n-1] + c[n-1]) / 4.0
-    ha_high_form  = max(h[n-1], ha_open_form, ha_close_form)
-    ha_low_form   = min(l[n-1], ha_open_form, ha_close_form)
-    ha_cache[t_form] = (ha_open_form, ha_high_form, ha_low_form, ha_close_form)
-
-    # 4) Trim cache to bounded size — keep only entries for bars in the current
-    #    window plus a small buffer. Without trimming, the cache grows unbounded
-    #    in live (memory leak after days of running).
-    keep_keys = set(int(t) for t in tms)
-    for k in list(ha_cache.keys()):
-        if k not in keep_keys:
-            del ha_cache[k]
-
-    # 5) Build aligned NumPy arrays for vectorized signal computation.
-    ha_open  = np.array([ha_cache[int(t)][0] for t in tms], dtype=np.float64)
-    ha_high  = np.array([ha_cache[int(t)][1] for t in tms], dtype=np.float64)
-    ha_low   = np.array([ha_cache[int(t)][2] for t in tms], dtype=np.float64)
-    ha_close = np.array([ha_cache[int(t)][3] for t in tms], dtype=np.float64)
-
-    # ── Signals: HA color flip ──
-    # Green candle: HA_close > HA_open. Red candle: HA_close < HA_open.
-    is_green       = ha_close > ha_open
-    is_red         = ha_close < ha_open
-    flip_to_green  = np.r_[False, is_green[1:] & is_red[:-1]]
-    flip_to_red    = np.r_[False, is_red[1:]   & is_green[:-1]]
-
-    # ── Bar loop ──
-    for i in range(1, n):
-        engine.on_bar(
-            bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])),
-            time=int(tms[i]),
-        )
-
-        # Entries — only when flat
-        if flip_to_green[i-1] and engine.is_flat:
-            engine.buy(signal="HA_FLIP_GREEN")
-            engine.set_exit(
-                tp=engine.avg_cost * (1 + tp_pct),
-                sl=engine.avg_cost * (1 - sl_pct),
-            )
-        elif flip_to_red[i-1] and engine.is_flat:
-            engine.sell(signal="HA_FLIP_RED")
-            engine.set_exit(
-                tp=engine.avg_cost * (1 - tp_pct),
-                sl=engine.avg_cost * (1 + sl_pct),
-            )
-
-    # ── Visualization ──
     return {
         "series": [
-            {"name": "HA Open",  "type": "line", "pane": 0, "color": "#999999", "lineWidth": 1, "data": ha_open},
-            {"name": "HA Close", "type": "line", "pane": 0, "color": "#26A69A", "lineWidth": 2, "data": ha_close},
+            {"name": "EMA", "type": "line", "pane": 0, "color": "#FF6D00", "lineWidth": 2, "data": ema},
         ]
     }
 ```
 
-### How to adapt this pattern to other path-dependent indicators
-
-The DIY pattern has **5 stages** that map to any custom path-dependent indicator:
-
-1. **Persist a cache via `engine.persist`** keyed by `open_time` (or by sequence number, or a state dict — whatever your indicator needs). The factory returns a fresh empty container.
-2. **Seed**: if the first bar in the window has no cached value, compute it from scratch using the indicator's "session start" rule (for HA: `HA_open = (o + c) / 2`).
-3. **Cumulative fill**: walk bars 1..n-1; for each bar without a cached value, compute it from the PREVIOUS bar's cached value using the indicator's recursion formula (for HA: `HA_open = (prev_HA_open + prev_HA_close) / 2`).
-4. **Forming bar override**: the last bar in the window is "forming" in live and updates intra-tick. Always recompute its values fresh, overriding any prior cache entry for that timestamp.
-5. **Cache trim**: delete entries for timestamps no longer in the window. Without this, live runs accumulate memory unbounded over days.
-
-Then build `ha_open`, `ha_high`, etc. NumPy arrays from the cache, aligned to `tms`, and use them in vectorized signal logic just like any other indicator.
-
-### When to use this DIY pattern
-
-- The user requests a path-dependent indicator NOT in the catalog and NOT in talipp 2.7.0.
-- Examples: Heikin-Ashi, Heikin-Ashi smoothed, Renko bricks, ATR-trailing stops with hysteresis (custom logic beyond `engine.set_exit`), session anchors, regime detectors built from cumulative volatility.
-- For Renko specifically, the cached value per bar is the brick state (price, direction); the recursion is "if abs(close - last_brick_price) >= brick_size, emit a brick".
-- For custom trailing stops with hysteresis (e.g., "tighten only if N consecutive bars closed favorably"), the cached value is the (current_stop_level, consecutive_favorable_count) tuple.
-
-### Anti-patterns
-
-- ❌ Using `ta.ha()` from pandas-ta directly. Computes from index 0 of the input array — in live the index 0 keeps shifting, HA drifts.
-- ❌ Persisting only the LAST HA values (not a per-bar cache). Sufficient if signals look at the latest bar only, but breaks for vectorized signals over the window.
-- ❌ Forgetting the cache trim. Memory grows linearly with deploy duration.
-- ❌ Forgetting to override the forming bar each tick. The HA values for the forming bar would freeze with stale OHLC data.
+**Notes for the AI:**
+- **The capital is the budget.** `engine.available` is the capital (the initial one, every deposit, what the trades made) minus what is invested at cost in the open lots. The engine computes it from its record; never keep a spent/received ledger.
+- **A deposit is guarded against the record, once per date.** `engine.deposit` applies at once (a buy later in the same run already sees it), and the record keeps it in `engine.capital_moves`. Without the check, every bar of an injection day would deposit again.
+- **Deposits on warmup bars do nothing** in live, like orders: the first deposit is on the first injection day after the strategy starts. The backtest has no warmup.
+- **A lot sold earlier on this bar frees its cost at once,** so a buy can go out at that tick, mid-bar. That is valid in MSF 1.1: the backtest runs the strategy on that tick too.
+- **The TP per lot is in the book:** it fires on the tick the price reaches it, with the percent from each lot's own price. A buy that was not executed (insufficient balance, exchange minimum) is not a lot and never gets a TP.
+- **The capital is virtual:** a deposit moves no money on the exchange.
+- **Units.** The time unit is detected from the data, so the calendar works in backtest (seconds) and in live (milliseconds).
+- **Sizing.** `size = buy_usd / o[i]` sizes by amount at the bar's open, which is the price of the bar's first tick, where the buy goes out.
+- **Spot.** Only `buy` and `close`.
 
 ---
 
-## Quick decision guide for the AI
+## Example 8 — ATR trailing with a session window
 
-| User request mentions... | Template to use |
+MSF 1.1 · Library Example 8 — entries only inside a UTC session read from the bar's open_time (never the clock); an ATR-sized trailing and a stop in the book.
+
+**Use case**: trade an EMA 9/21 cross only between 08:00 and 16:00 UTC, with a trailing stop of `atr_mult` ATRs and an initial stop.
+
+```python msf-example:session_trailing
+import numpy as np
+import pandas as pd
+import pandas_ta as ta
+from typing import Dict, Any
+
+msf_version = "1.1"
+
+strategy_parameters: Dict[str, Any] = {
+    "ema_fast": 9,
+    "ema_slow": 21,
+    "atr_length": 14,
+    "atr_mult": 2.0,          # trailing distance in ATRs
+    "sl_pct": 1.5,            # initial stop
+    "session_start": 8,       # UTC hour, inclusive
+    "session_end": 16,        # UTC hour, exclusive
+}
+strategy_options: Dict[str, Any] = {}
+auxiliary_datasets: Dict[str, str] = {}
+warmup_spec: Dict[str, Any] = {
+    "simple_windows": [],
+    "wilder_lengths": ["ema_fast", "ema_slow", "atr_length"],   # two EMAs, and the ATR (Wilder) of the stop
+    "epsilon": 1e-8,
+    "auxiliary": {},
+}
+
+
+def trading_strategy(data, data_aux, params, capital_cfg, engine):
+    fast = ta.ema(data["close"], length=int(params["ema_fast"])).to_numpy()
+    slow = ta.ema(data["close"], length=int(params["ema_slow"])).to_numpy()
+    atr = ta.atr(data["high"], data["low"], data["close"], length=int(params["atr_length"])).to_numpy()
+    o = data["open"].values
+    h = data["high"].values
+    l = data["low"].values
+    c = data["close"].values
+    t = data["open_time"].values
+    unit = "ms" if int(t[-1]) > 10**12 else "s"
+    # The hour of each bar, from its open_time: data of the bar, never the machine's clock.
+    hours = pd.to_datetime(t, unit=unit, utc=True).hour.to_numpy()
+    start, end = int(params["session_start"]), int(params["session_end"])
+
+    for i in range(1, len(data)):
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(t[i]))
+        if i < 2 or np.isnan(atr[i - 1]):
+            continue
+        in_session = start <= hours[i] < end            # the hour of the bar where the entry would go out
+        cross_up = fast[i - 1] > slow[i - 1] and fast[i - 2] <= slow[i - 2]
+        if engine.is_flat and in_session and cross_up:
+            engine.buy(signal="SESSION_LONG")
+        if engine.is_long:
+            # The trailing distance is fixed at the entry: the ATR of the closed bar before the entry.
+            entry_t = next((int(r["time"]) for r in reversed(engine.entries)
+                            if r["type"] == "buy" and r["status"] == "executed"), None)
+            k = int(np.searchsorted(t, entry_t)) if entry_t is not None else 0
+            distance = float(atr[k - 1] if k >= 1 else atr[i - 1]) * float(params["atr_mult"])
+            engine.close(trailing=distance, signal="TRAILING")
+            engine.close(sl_pct=float(params["sl_pct"]), signal="SL")
+    return {}
+```
+
+**What live does:**
+1. **The session comes from the bar's time.** `hours[i]` is the hour of the bar where a market entry goes out (its first tick). The clock and `datetime.now()` are forbidden: they depend on when the strategy runs.
+2. **The trailing distance is fixed per trade.** It is read from the ATR of the closed bar before the entry, found by the entry's time in `engine.entries` (searched in the window, which while in a position starts where it was at entry). A distance recomputed on every bar would change the request and replace the order on every bar — legal, but then it is no longer "2 ATR at entry".
+3. **The trailing** starts at the entry price; on every tick it is checked, then its extreme moves.
+4. **The SL and the trailing** are separate orders: whichever crosses first closes the whole position, and the other dies with the trade.
+
+---
+
+## Example 9 — A grid that re-arms itself
+
+MSF 1.1 · Library Example 9 — entry triggers at fixed levels below an anchor, with rearm=True; a take-profit per lot; the daily order cap.
+
+**Use case**: below an anchor price, place buy levels every `step_pct`. Each filled level sells at its own `lot_tp_pct`, and the level re-arms by itself when its own lot closes — without waiting for the other lots, also inside the same bar. That is the typical case where `rearm=True` is the right tool, and it comes with `engine.max_intraday_filled_orders`.
+
+```python msf-example:grid
+import numpy as np
+import pandas as pd
+from typing import Dict, Any
+
+msf_version = "1.1"
+
+strategy_parameters: Dict[str, Any] = {
+    "step_pct": 1.0,          # distance between levels
+    "lot_tp_pct": 1.5,        # each lot's take-profit, from its own price
+    "max_daily_orders": 40,   # the safety brake: executed orders per UTC day
+}
+strategy_options: Dict[str, Any] = {}
+auxiliary_datasets: Dict[str, str] = {}
+warmup_spec: Dict[str, Any] = {
+    "simple_windows": [],
+    "wilder_lengths": [],
+    "epsilon": 1e-8,
+    "auxiliary": {},
+}
+
+# One constant name per level: each level is its own decision.
+LEVELS = ("G1", "G2", "G3", "G4", "G5")
+
+
+def trading_strategy(data, data_aux, params, capital_cfg, engine):
+    o = data["open"].values
+    h = data["high"].values
+    l = data["low"].values
+    c = data["close"].values
+    t = data["open_time"].values
+    step = float(params["step_pct"]) / 100.0
+    # rearm can re-enter on every whipsaw inside a bar: cap the day's executed orders.
+    engine.max_intraday_filled_orders(int(params["max_daily_orders"]))
+
+    # The anchor is the strategy's own decision: the close of the last bar it saw flat.
+    grid = engine.persist("grid", factory=lambda: {"anchor": None, "last_t": -1})
+
+    for i in range(1, len(data)):
+        engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(t[i]))
+        bar_t = int(t[i - 1])
+        if bar_t > grid["last_t"]:                    # once per closed bar
+            if engine.is_flat:
+                grid["anchor"] = float(c[i - 1])
+            grid["last_t"] = bar_t
+        if grid["anchor"] is None:
+            continue
+        anchor = grid["anchor"]
+        # The levels: entry triggers that open or add, re-armed when their lot closes.
+        for k, name in enumerate(LEVELS, start=1):
+            engine.buy(when=engine.below(anchor * (1 - k * step)), rearm=True, signal=name)
+        if not engine.is_flat:
+            # A take-profit per lot, from the lot's own price.
+            for r in engine.entries:
+                if r["type"] == "buy" and r["status"] == "executed" and r["remaining"] > 0:
+                    engine.close(lot=r["id"], tp_pct=float(params["lot_tp_pct"]), signal="GRID_TP")
+    return {}
+```
+
+**What live does:**
+1. **The anchor moves only while flat.** It is guarded by the last closed bar's time (`last_t`), so every run of the same bar sees the same anchor. With a position open it stays fixed, and so do the levels.
+2. **Each level is an entry trigger** with its own constant name. Without `with_position` it opens a position or adds to it.
+3. **`rearm=True`:** once a level executes, it re-arms by itself when its lot closes, without the strategy requesting it again. It re-arms at the end of the tick where the lot closes and can fire from the next tick, at the level it was requested with: that is why the anchor, and so the levels, stay fixed while in a position (point 1). Without `rearm`, a level would not re-buy until the whole grid closed.
+4. **Each lot** exits at its own TP.
+5. **The daily cap** (`engine.max_intraday_filled_orders`, `mindstrat://msf/canon` §6.12). Live sees every tick: in a market that whipsaws around a level inside one bar, a re-arming level can buy and sell many times, far more than a backtest that sees a few prices per bar. The cap stops a runaway: on reaching it, the book is cancelled, the grid is closed at market and nothing enters until the next UTC day; the strategy has nothing to handle, and it requests its levels again on the next day's runs. **Size it from the backtest:** count the executed orders of the busiest UTC day and set the cap well above it. The 40 here fits these 5 levels at 1 % / 1.5 %; do not copy it. It is cutting normal trading if it applied on any backtest day: a `MAX ORDERS` close, or an entry `not_executed` with reason `max_intraday_filled_orders` (`get_backtest_orders` shows both). Then raise it. In the Optimizer, keep `max_daily_orders` fixed: it is a brake, not an edge parameter.
+
+**No stop, on purpose.** A stop in the book that closes the whole grid closes every lot, so every level re-arms at the end of that tick — with the price already below all of them. On the next tick they would all buy again, and the stop would fire again. To add a stop: decide it at market on the closed bar, `cancel` every level in the same run (a re-arming entry that is cancelled stops re-arming), close, and request the levels again only after the anchor has moved (read the stop's time from its record in `engine.entries`: it is a trading fact).
+
+---
+
+## Quick decision guide for the agent
+
+| User request mentions… | Template |
 |---|---|
-| Just RSI, ATR, ADX, MACD, BB, SMA/EMA, Stoch, ROC, MFI, Williams%R, CCI, Momentum | Example 1 |
-| SuperTrend, ParabolicSAR, OBV, VWAP (talipp), ZigZag, Ichimoku, A/D, Chaikin Osc, KAMA, McGinley, ChandeKrollStop, PivotsHL | Example 2 |
-| Pyramid, scale-in, partial close, multi-leg, average up/down, take profit in stages | Example 3 |
-| Heikin-Ashi (any flavor), Renko, smoothed HA, custom hysteresis stops, ad-hoc cumulative state | **Example 4 (DIY path-dependent recipe)** |
-| A mix of pandas-ta and talipp catalog indicators without multi-leg | Example 2 (extend with the user's specific indicators) |
+| Several take-profits, a partial, a break-even, moving the stop | Example 1 |
+| DCA, averaging down, a take-profit per entry | Example 2 |
+| Breakout, "buy if it breaks", "sell if it loses", trailing | Example 3 |
+| Stop and reverse | the recipe in `mindstrat://msf/canon` §6.11 |
+| Another asset or a faster timeframe that triggers the entry (BTC → alts) | Example 4 |
+| Pyramid, scale in, scale out | Example 5 |
+| Heikin-Ashi, Renko, custom hysteresis stops, cumulative state not in talipp | Example 6 |
+| Periodic deposits or withdrawals, buying within the available capital | Example 7 |
+| Trading hours, sessions, an ATR trailing | Example 8 |
+| Grid, ladder of limit-like buys (re-buys a level inside the bar) | Example 9: `rearm=True` with the daily cap |
+| Re-enter after a stop, "take the breakout again" | `mindstrat://msf/canon` §6.11, "Re-entering after a stop": by default on the next bar, without `rearm` |
+| "At most N trades per day" | count the day's entries in `engine.entries` (`mindstrat://msf/canon` §6.12) |
+| "At most N orders per day", like TradingView's `strategy.risk.max_intraday_filled_orders` | `engine.max_intraday_filled_orders(N)`: a safety brake that cancels the book and closes at market (`mindstrat://msf/canon` §6.12) |
+| A talipp path-dependent indicator (SuperTrend, ParabolicSAR, OBV, VWAP…) or a higher-timeframe filter | `mindstrat://msf/template`, and Example 5 |
 
-**For ANY indicator NOT in the catalog**: don't search for "alternatives" via tool calls. Either it's a catalog convergent → pandas-ta from the catalog, or path-dependent + missing → Example 4 DIY recipe. The catalog is the default surface area; going beyond requires explicit user instruction.
+For an indicator not in the catalog: a convergent one goes through pandas-ta; a path-dependent one not in talipp goes through the DIY recipe (Example 6).

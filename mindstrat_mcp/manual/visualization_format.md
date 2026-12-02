@@ -1,5 +1,5 @@
-# Indicator Visualization Format
-> This document defines how MSF strategies declare indicator visualizations for the frontend charting system. Visualizations are declarative arrays projected onto the primary timeline.
+# Indicator Visualization Format (MSF 1.1)
+> This document defines how MSF strategies declare indicator visualizations for the frontend charting system. Visualizations are declarative arrays projected onto the primary timeline. They only draw the backtest chart: in live the return value of `trading_strategy` is ignored.
 
 ## 1. Overview
 
@@ -19,7 +19,7 @@ If the strategy has no indicators to chart, return an empty dict:
 visualization_data = {}
 ```
 
-> **CRITICAL**: an MSF strategy returns ONLY `visualization_data` — not a tuple. The engine collects trades internally; there is no `trades` list and no `state` dict to return.
+> **CRITICAL**: `trading_strategy` returns ONLY `visualization_data` — not a tuple. The engine records every operation itself (`engine.entries`); there is no `trades` list and no `state` dict to return.
 > **CRITICAL**: every series array must have **the same length as the primary `data` DataFrame**. Auxiliary-derived overlays (computed from `data_aux[...]`) must be projected onto the primary timeline (via `np.searchsorted`) before being placed in `visualization_data`.
 
 ---
@@ -105,7 +105,7 @@ The `levels` array adds horizontal reference lines to a series' pane. Common use
 
 ## 5. Series Types
 
-### `"line"` (default)
+### `"line"`
 Standard line chart. Use for most indicators: RSI, MA, ADX, ATR, SuperTrend bands.
 
 ### `"histogram"`
@@ -133,7 +133,7 @@ rsi_arr = rsi.dropna().values  # Shorter! Will misalign with candles
 ```
 
 ### NaN Handling
-- **Pass NaN values through as-is** (e.g. raw `.values` from a pandas Series with leading NaN warmup entries). The backend pipeline filters NaN/Inf during serialization (`_process_series_visualization` → `_coerce_float`) and the frontend renders those positions as **gaps** in the chart line — exactly what you want for warmup bars.
+- **Pass NaN values through as-is** (e.g. raw `.values` from a pandas Series with leading NaN warmup entries). NaN/Inf are dropped when the series is serialized and the chart renders those positions as **gaps** — exactly what you want for warmup bars and for the last (forming-bar) slot of a talipp indicator.
 - **DO NOT** apply `fillna(0)` or `np.nan_to_num(arr, nan=0.0)` before assigning to `data`. Those replace NaN with the numeric value `0.0`, which passes the backend filter as a valid point → the chart paints a **flat line at zero** for every warmup bar instead of a gap. This visibly distorts oscillators (RSI, Stoch) that don't reach zero, and corrupts the baseline of unbounded indicators (ATR, MACD).
 - Mid-series NaN (gaps inside a populated indicator) is also valid — the chart simply skips those bars. If a mid-series gap is undesirable, fix the **upstream computation**, not the array.
 
@@ -148,11 +148,11 @@ rsi_arr = rsi.dropna().values  # Shorter! Will misalign with candles
 This example shows a strategy with RSI (sub-pane with levels), MA (price overlay), ADX system (shared sub-pane), SuperTrend bands (price overlay), and ATR (separate sub-pane).
 
 ```python
-# After computing all indicators...
-# Pass NaN through — backend filters to gaps for warmup bars (do NOT fillna(0)).
+# After computing all indicators into LOCAL arrays (never write them into data)...
+# Pass NaN through — it becomes a gap for warmup bars (do NOT fillna(0)).
 
 rsi_arr = rsi.values
-ma = data["MA"].values
+ma = ma_series.values
 adx_arr = adx.values
 plus = plus_di.values
 minu = minus_di.values
@@ -292,7 +292,7 @@ visualization_data = {"series": [{"name": "RSI", "data": rsi_arr, ...}]}
 ### Non-Numeric Data
 ```python
 # WRONG: string or boolean array
-{"data": data["signal"].values, ...}  # Boolean array
+{"data": buy_signal, ...}  # Boolean array
 
 # CORRECT: numeric values only (NaN allowed — renders as gap)
 {"data": rsi.values, ...}
@@ -305,12 +305,19 @@ visualization_data = {"series": [{"name": "RSI", "data": rsi_arr, ...}]}
 When a strategy uses auxiliary datasets (`data_aux`) and wants to render aux-derived series on the primary chart, the values **must be projected onto the primary timeline** before being placed in `visualization_data`.
 
 ```python
-# aux2_times / aux2_ema computed pre-loop from data_aux["dataset_2"]
+aux = data_aux["dataset_2"]
+aux_t = aux["open_time"].to_numpy()
+aux_step = int(np.median(np.diff(aux_t))) if len(aux_t) > 1 else 0
+aux_close_t = aux_t + aux_step                       # when each auxiliary bar closes
+aux_ema = ta.ema(aux["close"], length=macro_len).to_numpy()
+tms = data["open_time"].to_numpy()
+n = len(data)
+
 projected = np.full(n, np.nan, dtype=np.float64)
 for i in range(n):
-    idx = int(np.searchsorted(aux2_times, tms[i], side="right")) - 1
-    if idx >= 0:
-        projected[i] = aux2_ema[idx]
+    j = int(np.searchsorted(aux_close_t, tms[i], side="right")) - 1
+    if j >= 0:
+        projected[i] = aux_ema[j]
 
 visualization_data = {
     "series": [
@@ -320,20 +327,12 @@ visualization_data = {
 ```
 
 - **REQUIRED**: `len(projected) == len(data)`. Never return raw auxiliary arrays — their length is different.
-- **REQUIRED**: use `searchsorted(side="right") - 1` (point-in-time, no look-ahead).
-- **ALLOWED**: leaving leading NaN values where the auxiliary had no data yet — the chart will simply skip those bars.
+- **REQUIRED**: project with the same index the strategy uses for decisions: the last auxiliary bar **closed** by `tms[i]` (`mindstrat://msf/canon` §8.2). Aligning by the auxiliary bar's open time shows a still-open higher-timeframe bar — its future close.
+- **ALLOWED**: leaving leading NaN values where the auxiliary had no closed bar yet — the chart will simply skip those bars.
 
 ---
 
-## 11. Backward Compatibility
-
-- Strategies that return `visualization_data = {}` (empty dict) will render normally with no indicator overlays.
-- The `{"series": [...]}` format is the only supported shape.
-- Pane-0 series are rendered with the multi-pane system. The user can toggle each one independently from the Visual Indicators panel.
-
----
-
-## 12. Quick Reference
+## 11. Quick Reference
 
 ```
 visualization_data = {

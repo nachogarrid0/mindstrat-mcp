@@ -604,7 +604,13 @@ def _panel_parameter_rows(
             "priority": spec.get("priority", 1) or 1,
         }
 
-    rows = [row_for(name, spec, True) for name, spec in ranges.items()]
+    # A range saved as inactive stays inactive: the fallback to the saved ranges
+    # must not turn back on what the user pinned (a safety brake such as
+    # max_daily_orders, mindstrat://settings §3).
+    rows = [
+        row_for(name, spec, not (isinstance(spec, dict) and spec.get("active") is False))
+        for name, spec in ranges.items()
+    ]
     rows.extend(
         row_for(name, None, False) for name in base if name not in ranges
     )
@@ -737,8 +743,10 @@ async def configure_optimization(
             + ", ".join(f"'{slot}': '<dataset_id>'" for slot in unfilled)
             + "}."
         )
-    if aux:
-        merged["auxiliaryDatasets"] = await _label_aux(client, aux)
+    # Always written, empty too: `merged` starts from the stored form, so a
+    # strategy without auxiliaries would otherwise inherit the previous one's
+    # slots, and the backend refuses the start ("Keys auxiliares no declaradas").
+    merged["auxiliaryDatasets"] = await _label_aux(client, aux) if aux else {}
     merged["parameterRows"] = _panel_parameter_rows(
         merged.get("parameterRows"), ranges, base
     )
@@ -1162,9 +1170,9 @@ async def get_optimization_status(
     metadata = await client.get(f"/manager/optimizations/{resolved}/metadata")
     info = (metadata or {}).get("optimization") or {}
 
-    # The stored status column stays 'running' forever, so the engine is asked
-    # directly. Only one optimization runs at a time: an active job with a
-    # different id — or no active job at all — means this run is over.
+    # The engine says whether the run is still going: only one runs at a time,
+    # so an active job with a different id — or none — means this run is over.
+    # Once it is over, the stored row says how it ended.
     try:
         job = await client.get("/optimizer/jobs/active")
     except Exception:  # noqa: BLE001 — progress must still be reported
@@ -1186,13 +1194,30 @@ async def get_optimization_status(
         "best_profit": info.get("best_profit"),
         "robust_methods": info.get("robust_methods"),
         "started": info.get("started"),
+        "status": info.get("status"),
+        "end_reason": info.get("end_reason"),
+        "duration_s": info.get("duration_s"),
     }
+    ended = info.get("status") in ("completed", "stopped", "failed")
     if state == "finished":
-        result["note"] = (
-            "The engine reports no active run with this id. An app restart "
-            "reads the same way, so cross-check with a stable cycles_saved "
-            "across two polls before treating a fresh run as finished."
-        )
+        if ended:
+            result["note"] = (
+                f"Ended: status={info.get('status')}, end_reason={info.get('end_reason')}."
+                + (
+                    " A failed run did not complete: treat its cycles as partial."
+                    if info.get("status") == "failed"
+                    else ""
+                )
+            )
+        else:
+            result["note"] = (
+                "The engine reports no active run with this id, but the row has "
+                "no recorded ending: a run from before endings were recorded "
+                "('unknown'), or one still closing. An app restart closes an "
+                "open row as app_closed, so cross-check with a stable "
+                "cycles_saved across two polls before treating a fresh run as "
+                "finished."
+            )
         result["next_step"] = (
             "Shortlist with list_optimization_cycles — narrow by the cycle's "
             "own metrics first, then compare the survivors by val_* and "
@@ -1202,12 +1227,19 @@ async def get_optimization_status(
     else:
         result["note"] = "cycles_saved grows while the run is active."
     if "WalkForwardRolling" in str(info.get("robust_methods") or ""):
-        result["rolling_check"] = (
-            "This run carries Walk-Forward Rolling. Before trusting a finished "
-            "run, verify the WalkForwardRolling bucket is non-empty with "
-            "get_optimization_summary — a rolling run killed by RAM reads "
-            "'finished' with 0 folds and no error."
-        )
+        if info.get("status") == "failed":
+            result["rolling_check"] = (
+                "This rolling run did not complete every fold (end_reason says "
+                "why): it has no usable Walk-Forward Rolling result."
+            )
+        else:
+            result["rolling_check"] = (
+                "This run carries Walk-Forward Rolling. Before trusting a "
+                "finished run, verify the WalkForwardRolling bucket is non-empty "
+                "with get_optimization_summary — a run from before endings were "
+                "recorded reads 'finished' with 0 folds and no error when RAM "
+                "killed it."
+            )
     if _last_run and str(_last_run.get("opt_id")) == str(resolved):
         result["ticket"] = _last_run["ticket"]
         result["age_seconds"] = round(time.time() - _last_run["started_at"], 1)

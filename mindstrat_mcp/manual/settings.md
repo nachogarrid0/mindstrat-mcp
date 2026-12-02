@@ -13,7 +13,7 @@ It is worse than a stale form: the backend **never reads capital settings out of
 **So: pass `capital_cfg` explicitly on every call that accepts it, every time.** Nothing carries it forward for you.
 
 ```
-initial_capital    the account the run starts with
+initial_capital    the initial capital: it never changes (the capital the strategy reads, engine.equity, moves with every order and every deposit or withdrawal)
 order_size_mode    "fixed_value" | "fixed_qty" | "percent_of_equity"
 order_size         meaning depends on the mode — see below
 commission         a PERCENT of fill notional. 0.05 means 0.05% = 5 bps
@@ -36,7 +36,7 @@ Three traps in this block:
 - **`slippage_bps` does nothing unless `slippage_mode` is `"fixed"`.** The mode defaults to `"none"`, and in that mode the price is returned untouched before the bps value is ever read. Set the two together or neither.
 - **`order_size` means three different things** and the label never changes. Under `fixed_value` it is quote-currency notional; under `fixed_qty` it is base-asset contracts; under `percent_of_equity` it is a percent on a 0-100 scale — `10` means 10%, and `1.0` means 1%. Changing the mode does not re-seed the value, so a `fixed_value` of 1000 becomes 1000% of equity with one dropdown change.
 
-Also worth knowing: `initial_capital` does not constrain position size. There is no margin or insufficient-funds check, so `fixed_value` sizing can trade far more notional than the account holds, and ROI is simply net profit over initial capital.
+Also worth knowing: `initial_capital` does not constrain position size. There is no margin or insufficient-funds check, so `fixed_value` sizing can trade far more notional than the account holds; a strategy that must stay within its capital reads `engine.available` (`mindstrat://msf/canon` §9). ROI is net profit over initial capital — time-weighted when the strategy deposits or withdraws (`engine.deposit` / `engine.withdraw`), since a move is not a profit. In live, the capital is a separate number from `initial_capital`: it moves with every order and with the deposits and withdrawals of the user (from the app) and of the strategy.
 
 ---
 
@@ -103,6 +103,8 @@ Two more:
 - **`step: 0` or blank becomes `1.0`**, turning a requested fine sweep into whole-number steps with no warning.
 - **`active: false` does not drop the row** — the parameter stays pinned at its default for every cycle. That is an active choice, not an absence.
 
+**A safety brake stays fixed.** The parameter passed to `engine.max_intraday_filled_orders` (usually `max_daily_orders`) is the daily cap of executed orders, not part of the edge: optimized, it would trim the in-sample losing days (`mindstrat://msf/canon` §6.12). Leave it out of `parameter_ranges` — every parameter not listed there is pinned at its default. The app's Optimizer form already starts it inactive, and a range saved inactive stays inactive.
+
 Never name a strategy parameter after a capital field (`commission`, `order_size`, `initial_capital`, `slippage_bps`, …): the optimizer merges any searched parameter whose name collides into the cost configuration, so the run sweeps its own costs.
 
 ### Auxiliary slots
@@ -130,7 +132,7 @@ Robustness costs **wall-clock, not memory**. Results are batched into a bounded 
 
 Results come back as `is_*` (in-sample) and `val_*` (validation). Read them from the backend; win rate is on a 0-100 scale.
 
-**A rolling run that dies of memory pressure is recorded as finished with zero folds and no error.** Always confirm the fold count is non-zero before trusting a rolling result.
+**A rolling run that dies of memory pressure, or of a crash, is recorded with `status: failed`** and an `end_reason` (`get_optimization_status` reports both): it has no usable rolling result. Runs from before endings were recorded read `unknown` and may show finished with zero folds and no error, so for those, confirm the fold count is non-zero before trusting a rolling result.
 
 ### Robustness: Monte Carlo
 
@@ -155,7 +157,7 @@ Two caveats. `jitter: 0` makes `drop_best_trades` deterministic — every simula
 
 When a strategy exits on take-profit or stop-loss and both levels sit inside one candle, the engine has to decide which was touched first. Symptoms of the ambiguity in results: trades with zero bars in trade, identical entry and exit timestamps.
 
-Intrabar replays those bars at a finer timeframe to resolve the ordering. **With it off, the tie is resolved worst-case-first — booked as the stop.** So enabling it can make a result look better, not worse.
+Intrabar replays those bars at a finer timeframe to resolve the ordering. **With it off, the tie is resolved worst-case-first — booked as the stop.** So enabling it can make a result look better, not worse. The same sub-bars resolve every order of the MSF 1.1 book (trigger entries, partials, trailing) and the moments the strategy runs mid-bar; a strategy that acts when a faster auxiliary candle closes needs a replay timeframe that divides the auxiliary's (1m always does), or its orders fill at the bar's close.
 
 The finer timeframe is **mapped, not 1-minute**:
 
