@@ -1,14 +1,17 @@
 [build-system]
-requires = ["hatchling"]
+# 1.27 reads the SPDX `license` and `license-files` below (PEP 639).
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "mindstrat-mcp"
-version = "0.2.1"
+version = "0.2.2"
 description = "Drive the MindStrat desktop trading app from Claude Code, and write strategies in its MSF format."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "MindStrat" }]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 keywords = ["mcp", "model-context-protocol", "trading", "backtesting", "mindstrat"]
 
 # Deliberately small. This server talks HTTP to the app's local backend; it does

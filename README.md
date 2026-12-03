@@ -105,3 +105,11 @@ Stopping a live strategy tells it to stop deciding — it does **not** close an 
 ## Privacy
 
 The server runs on your machine and talks to your app over loopback. It holds no credentials of its own: it acts as whoever is signed in to MindStrat. Nothing is sent anywhere else.
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for the copyright holder.
+
+The license covers this server and its manual. It does not grant any right to use the MindStrat name or logo (section 6 of the license), and it does not cover the MindStrat app or the service it connects to, which are governed by their own terms.
