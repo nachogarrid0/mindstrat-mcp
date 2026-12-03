@@ -44,6 +44,9 @@ BULK_KEYS = frozenset(
         "curves",
         "best_curve",
         "worst_curve",
+        # What a detail sends instead of the curves: their median, one point
+        # per trade (thousands on a long run).
+        "median_curve",
     }
 )
 

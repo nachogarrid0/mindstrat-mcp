@@ -795,6 +795,16 @@ async def _find_cycle_record(
     raise McpToolError(f"Cycle {cycle} not found in optimization {opt_id}")
 
 
+def _job_status(job: Any) -> str:
+    """A manager job's status, lowercase as the backend's JobStatus writes it.
+
+    It was compared against "COMPLETED": never equal, so save_cycle_as_strategy
+    waited out its whole wait_seconds on a job done in 40 ms and never handed
+    back its next step (validation of 2026-12-02).
+    """
+    return str((job or {}).get("status") or "").lower() if isinstance(job, dict) else ""
+
+
 async def save_cycle_as_strategy(
     client: BackendClient,
     opt_id: int,
@@ -839,13 +849,13 @@ async def save_cycle_as_strategy(
     job_id = (job or {}).get("id")
     deadline = time.monotonic() + max(wait_seconds, 0)
     while job_id and time.monotonic() < deadline:
-        if (job or {}).get("status") in ("COMPLETED", "FAILED", "CANCELLED"):
+        if _job_status(job) in ("completed", "failed", "cancelled"):
             break
         await asyncio.sleep(1.0)
         job = await client.get(f"/manager/snapshots/jobs/{job_id}")
 
     result = {"job": job, "poll_with": "get_manager_job_status(kind='snapshot')"}
-    if (job or {}).get("status") == "COMPLETED":
+    if _job_status(job) == "completed":
         result["next_step"] = _SNAPSHOT_DONE_NEXT_STEP
     return result
 
@@ -988,7 +998,7 @@ async def get_manager_job_status(
         if (
             kind == "snapshot"
             and isinstance(job, dict)
-            and job.get("status") == "COMPLETED"
+            and _job_status(job) == "completed"
         ):
             job = dict(job)
             job["next_step"] = _SNAPSHOT_DONE_NEXT_STEP
