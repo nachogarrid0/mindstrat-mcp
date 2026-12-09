@@ -40,7 +40,7 @@ Open a new terminal afterwards so it lands on your PATH.
 
 ## What you get
 
-**59 tools**, grouped by the screen they drive: Market Assets, the Strategy Creator, the Optimizer, the Strategy Manager, portfolios and live trading. They call the same endpoints the app's own screens call, so the app owns every result — nothing here recomputes a metric.
+**62 tools**, grouped by the screen they drive: Market Assets, the Strategy Creator, the Optimizer, the Strategy Manager, portfolios and live trading. They call the same endpoints the app's own screens call, so the app owns every result — nothing here recomputes a metric.
 
 **The manual**, which is the part that matters for writing strategies. The agent reads it on demand:
 

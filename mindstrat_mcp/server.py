@@ -27,6 +27,7 @@ from mindstrat_mcp.tools import knowledge as knowledge_tools  # noqa: E402
 from mindstrat_mcp.tools import live as live_tools  # noqa: E402
 from mindstrat_mcp.tools import manager as manager_tools  # noqa: E402
 from mindstrat_mcp.tools import optimizer as optimizer_tools  # noqa: E402
+from mindstrat_mcp.tools import price_paths as price_paths_tools  # noqa: E402
 from mindstrat_mcp.tools import system as system_tools  # noqa: E402
 
 
@@ -164,6 +165,14 @@ differently across the two engines is a bug, not a tradeoff. Read
   `"epsilon": 1e-8` in it and in each auxiliary entry, and give every
   look-back written as a number (`c[i-3]`) its own parameter in
   `simple_windows`.
+- **The chart draws what the decisions read** (`mindstrat://msf/visualization`):
+  everything measured in price on the candles — volatility as the stop or the
+  channel, never the raw ATR; an oscillator's threshold as the price that
+  reaches it; the stop, the take-profit and an entry trigger only while they
+  exist (NaN breaks the line). Only a value with no price equivalent (ADX, a
+  MACD histogram, volume) gets its own pane. Colors only from the palette there.
+  The user validates a strategy on this chart before any metric: every entry
+  right after the candle that crossed its line, every exit on its line.
 
 The code validator rejects talipp built at module level, writes into `data`,
 the clock, randomness and more than three auxiliaries — nothing else. The
@@ -340,9 +349,11 @@ def msf_examples() -> str:
     "mindstrat://msf/visualization",
     name="MSF chart series format",
     description=(
-        "The schema of the visualization_data return: series objects, the pane "
-        "system, reference levels, array length rules (NaN becomes a gap — never "
-        "fillna) and the anti-patterns that misalign a series from the candles."
+        "How a strategy draws its chart: what goes on the candles (everything "
+        "in price, volatility and oscillator thresholds converted to price) and "
+        "what in its own pane, lines drawn only while they matter (NaN breaks "
+        "the line), the series types (line, histogram, area, fill), the palette "
+        "by role, a complete example and the anti-patterns."
     ),
     mime_type="text/markdown",
 )
@@ -1025,6 +1036,70 @@ async def get_optimization_summary(opt_id: int) -> dict:
 
 
 @mcp.tool(
+    name="get_price_paths_catalog",
+    description=(
+        "What a Market Monte Carlo run (configure_optimization's "
+        "robustness.price_paths) can be configured with: every field with its "
+        "default and meaning, the stress presets with the real crash each is "
+        "anchored on, the historical events the replicas splice in, the jitter "
+        "levels and depths, and the fixed thresholds of the verdicts. Three "
+        "thresholds are the user's own (dd_limit_pct, max_breach_pct, "
+        "min_profitable_pct); every other one is fixed and versioned. Pass "
+        "include_scenario_schema=true only to write a custom stress scenario "
+        "(stress.custom): it returns the scenario language's JSON schema."
+    ),
+    annotations=READ_ONLY,
+)
+async def get_price_paths_catalog(include_scenario_schema: bool = False) -> dict:
+    return await price_paths_tools.get_price_paths_catalog(client, include_scenario_schema)
+
+
+@mcp.tool(
+    name="validate_price_paths",
+    description=(
+        "Check a Market Monte Carlo configuration against one saved strategy "
+        "BEFORE starting it: the refusals the start would give (as codes), the "
+        "warnings (commission or slippage at zero, few trades, a limit no "
+        "number of placements or histories can prove, replicas whose data is "
+        "not downloaded, no optimization behind the strategy) and an estimate "
+        "of paths and minutes timed on one real backtest. price_paths takes "
+        "the same object as configure_optimization's robustness.price_paths. "
+        "Starts nothing."
+    ),
+    annotations=READ_ONLY,
+)
+async def validate_price_paths(
+    strategy_id: int,
+    price_paths: dict | None = None,
+    intrabar_timeframe: str | None = None,
+    workers: int | None = None,
+) -> dict:
+    return await price_paths_tools.validate_price_paths(
+        client, strategy_id, price_paths, intrabar_timeframe, workers
+    )
+
+
+@mcp.tool(
+    name="get_price_paths_result",
+    description=(
+        "The analysis of a Market Monte Carlo run, as the app computes it when "
+        "it opens the run: the gate and its three pillars (never averaged), "
+        "the user's limits, each key number beside its threshold and its own "
+        "mark, and the run's quality (complete, identity check, failed paths, "
+        "whether the altered histories still look like the market). With "
+        "detail=true (default) also every perturbation family, every stress "
+        "scenario, the breaking point, the luck tests and the risk figures. "
+        "Never returns paths or curves: look into one history with "
+        "get_cycle_detail on the same opt_id. A finished run with "
+        "quality.complete=false or failed paths is not a verdict."
+    ),
+    annotations=READ_ONLY,
+)
+async def get_price_paths_result(opt_id: int, detail: bool = True) -> dict:
+    return await price_paths_tools.get_price_paths_result(client, opt_id, detail)
+
+
+@mcp.tool(
     name="list_optimization_cycles",
     description=(
         "Page through the cycles of an optimization run. Sort with sort_by "
@@ -1325,7 +1400,24 @@ async def prepare_optimization(strategy_id: int, dataset_id: str | None = None) 
         "robustness accepts {walk_forward:{mode:'holdout'|'rolling',split_pct,"
         "folds,train_pct,val_pct,metric,trigger_mode,trigger}, monte_carlo:"
         "{curves,modes:[...],mode_params:{mode:{param:value}},trigger_mode,"
-        "trigger}, intrabar:{enabled,intrabar_timeframe}}.\n"
+        "trigger}, intrabar:{enabled,intrabar_timeframe}, price_paths:{...}}.\n"
+        "monte_carlo is the Trade Monte Carlo: it perturbs the trades a backtest "
+        "already made. price_paths is the Market Monte Carlo: ONE saved strategy, its own "
+        "parameters (the search space is not used), re-run over hundreds of "
+        "altered price histories, with three verdicts — perturbation, stress "
+        "and luck — and a gate that passes only when all three do. It runs "
+        "ALONE: no walk_forward or monte_carlo beside it (intrabar may stay, "
+        "and should for a strategy with stops). Its fields and defaults are "
+        "in get_price_paths_catalog; {} or true runs the defaults. Set the "
+        "user's three limits deliberately — dd_limit_pct (the drawdown they "
+        "would not accept live), max_breach_pct and min_profitable_pct — and, "
+        "for a strategy with no optimization behind it (written in the Code "
+        "Creator), luck.variants_tried: how many versions were tried before "
+        "this one, counting the ones you wrote with the user (default 10); the "
+        "luck verdict discounts the best of that many. Then check the "
+        "configuration with validate_price_paths before starting. "
+        "When it finishes it is attached to the strategy; read it with "
+        "get_price_paths_result.\n"
         "monte_carlo.mode_params tunes each perturbation, in the engine's own "
         "units (fractions, not percentages): bootstrap{block_size}, "
         "drop_pct{pct_min,pct_max}, drop_best_trades{pct,jitter}, "

@@ -46,6 +46,13 @@ def last_executed(engine):
     return None
 
 
+def rsi_price(close, avg_gain, avg_loss, length, level):
+    """Price at which the next close puts a Wilder RSI exactly at `level` (for the chart, mindstrat://msf/visualization §6.2)."""
+    x = level / (100.0 - level)
+    v = (length - 1) * (avg_loss * x - avg_gain)
+    return np.where(v >= 0, close + v, close + v / x)
+
+
 # ── 5. MAIN FUNCTION (5 params; engine MUST be 5th) ──
 def trading_strategy(
     data: pd.DataFrame,
@@ -72,6 +79,14 @@ def trading_strategy(
 
     # STEP 1: convergent indicators → LOCAL numpy arrays (NEVER data["col"]=... — breaks the optimizer)
     rsi_arr = ta.rsi(data["close"], length=rsi_len).to_numpy()
+    # The RSI's thresholds as prices, for the chart: bar i's line comes from the closed bar i-1, so a
+    # candle that closes above the overbought line is a candle whose RSI closed above rsi_ob.
+    delta    = data["close"].diff()
+    avg_gain = delta.clip(lower=0).ewm(alpha=1 / rsi_len, adjust=False, min_periods=rsi_len).mean().to_numpy()
+    avg_loss = (-delta).clip(lower=0).ewm(alpha=1 / rsi_len, adjust=False, min_periods=rsi_len).mean().to_numpy()
+    close_np = data["close"].to_numpy(dtype=np.float64)
+    rsi_ob_price = np.r_[np.nan, rsi_price(close_np, avg_gain, avg_loss, rsi_len, rsi_ob)[:-1]]
+    rsi_os_price = np.r_[np.nan, rsi_price(close_np, avg_gain, avg_loss, rsi_len, rsi_os)[:-1]]
 
     # STEP 2: auxiliary indicators (on the aux frame; aligned by CLOSE time in the loop — never merged)
     aux2         = data_aux["dataset_2"]
@@ -121,6 +136,8 @@ def trading_strategy(
     raw.append(None)                       # forming-bar slot — indicator undefined, signal stays False
     trend    = np.array([(1.0 if v.trend == Trend.UP else -1.0) if v is not None else np.nan for v in raw], dtype=np.float64)
     st_value = np.array([v.value if v is not None else np.nan for v in raw], dtype=np.float64)
+    st_up    = np.where(trend == 1.0, st_value, np.nan)    # chart: each side drawn only while it holds
+    st_down  = np.where(trend == -1.0, st_value, np.nan)
 
     # STEP 5: vectorized signals (length n; trend[n-1] is NaN so flip_*[n-1] is False)
     flip_up   = np.r_[False, (trend[1:] ==  1.0) & (trend[:-1] == -1.0)]
@@ -129,6 +146,10 @@ def trading_strategy(
     exit_short_signal = rsi_arr < rsi_os
 
     # STEP 6: bar loop (the engine API is the MSF API REFERENCE — nothing else exists)
+    # Chart lines drawn only while a position is open: all NaN here, written at [i] only, never read.
+    # One pair per side: a reversal on one bar would otherwise join the two positions' levels.
+    tp_long  = np.full(n, np.nan, dtype=np.float64); sl_long  = np.full(n, np.nan, dtype=np.float64)
+    tp_short = np.full(n, np.nan, dtype=np.float64); sl_short = np.full(n, np.nan, dtype=np.float64)
     for i in range(1, n):
         # on the forming bar, on_bar applies every book order the price crossed
         engine.on_bar(bar=(float(o[i]), float(h[i]), float(l[i]), float(c[i])), time=int(tms[i]))
@@ -156,14 +177,27 @@ def trading_strategy(
         # Requested on every run while in a position: the same request changes nothing.
         if not engine.is_flat:
             engine.close(tp_pct=tp_pct, sl_pct=sl_pct, signal="TP_SL")
+            if engine.is_long:                           # the levels the order holds, from the entry price
+                tp_long[i]  = engine.avg_cost * (1 + tp_pct / 100)
+                sl_long[i]  = engine.avg_cost * (1 - sl_pct / 100)
+            else:
+                tp_short[i] = engine.avg_cost * (1 - tp_pct / 100)
+                sl_short[i] = engine.avg_cost * (1 + sl_pct / 100)
 
-    # STEP 7: visualization (top-level "series" key; raw .values; NaN → chart gap, do NOT fillna(0);
-    #         group panes by scale family — price overlay pane 0, bounded oscillator its own pane)
+    # STEP 7: chart (mindstrat://msf/visualization) — draw what the decisions read: everything in price on
+    #         the candles (pane 0), the RSI as the prices of its thresholds, orders only while they exist.
+    #         NaN is a gap (never fillna(0)); a value with no price equivalent goes in its own pane.
     return {
         "series": [
-            {"name": "RSI", "type": "line", "pane": 1, "color": "#2962FF", "lineWidth": 2, "data": rsi_arr,
-             "levels": [{"value": rsi_ob, "color": "#787B86", "style": "dashed", "label": "OB"},
-                        {"value": rsi_os, "color": "#787B86", "style": "dashed", "label": "OS"}]},
-            {"name": "SuperTrend", "type": "line", "pane": 0, "color": "#26A69A", "lineWidth": 1, "data": st_value},
+            {"name": "SuperTrend up",   "type": "line", "pane": 0, "color": "#22C55E", "lineWidth": 2, "data": st_up},
+            {"name": "SuperTrend down", "type": "line", "pane": 0, "color": "#EF4444", "lineWidth": 2, "data": st_down},
+            {"name": f"RSI {rsi_ob:g}", "type": "line", "pane": 0, "color": "#F43F5E", "lineWidth": 1,
+             "lineStyle": "dotted", "data": rsi_ob_price},
+            {"name": f"RSI {rsi_os:g}", "type": "line", "pane": 0, "color": "#10B981", "lineWidth": 1,
+             "lineStyle": "dotted", "data": rsi_os_price},
+            {"name": "TP long",    "type": "line", "pane": 0, "color": "#F43F5E", "lineWidth": 2, "data": tp_long},
+            {"name": "Stop long",  "type": "line", "pane": 0, "color": "#F97316", "lineWidth": 2, "data": sl_long},
+            {"name": "TP short",   "type": "line", "pane": 0, "color": "#F43F5E", "lineWidth": 2, "data": tp_short},
+            {"name": "Stop short", "type": "line", "pane": 0, "color": "#F97316", "lineWidth": 2, "data": sl_short},
         ],
     }

@@ -50,7 +50,7 @@ Also worth knowing: `initial_capital` does not constrain position size. There is
 | Win rate | **0-100** | Never multiply by 100 |
 | ROI | percent, 0-100 | |
 | Drawdown (optimizer / manager) | **positive currency**, not a percent | The DEPTH of the peak-to-trough decline, so a filter of `<= 500` means "lost at most 500 quote currency". It used to be written negative; filters saved before that change are bounded the wrong way and match nothing |
-| `drawdown_pct` | **fraction, 0-1** | The same decline as a share of the running peak. `0.31` = 31%. Not derived from `drawdown` — it is the largest per-bar percentage, which is not the largest absolute drop divided by anything |
+| `drawdown_pct` | **fraction, 0-1** | The same decline as a share of the running peak. `0.31` = 31%. Not derived from `drawdown` — it is the largest percentage of any sample, which is not the largest absolute drop divided by anything. Each position is valued at the worst price it lived through between fills: one a stop closes inside a candle counts down to the stop, one opened inside a candle counts over the rest of it |
 | `sharpe`, `sortino` | ratios, annualised | On the equity curve's periodic returns, against `risk_free_rate`. Null when the run had too few returns to produce one — never read a missing ratio as 0 |
 | `unrealized` | currency | What the position still open at the last bar is worth, marked at that bar's close. **Never** part of `profit`, which is realized only |
 | Monte Carlo mode parameters | **fractions, 0-1**, at the engine | The screen shows percentages and divides by 100. Writing them directly means `0.05`, not `5` |
@@ -134,7 +134,7 @@ Results come back as `is_*` (in-sample) and `val_*` (validation). Read them from
 
 **A rolling run that dies of memory pressure, or of a crash, is recorded with `status: failed`** and an `end_reason` (`get_optimization_status` reports both): it has no usable rolling result. Runs from before endings were recorded read `unknown` and may show finished with zero folds and no error, so for those, confirm the fold count is non-zero before trusting a rolling result.
 
-### Robustness: Monte Carlo
+### Robustness: Trade Monte Carlo
 
 All modes perturb the **sequence of trade P&Ls**, not the market data. `curves` is simulations per mode — and the total is `curves × modes`, not `curves`. Fewer than 30 simulations for a mode drops it from scoring entirely; if every mode is dropped the run finishes with no score at all.
 
@@ -170,6 +170,34 @@ The finer timeframe is **mapped, not 1-minute**:
 | 30m | 5m | | | 1M | 1w |
 
 The finer dataset must already be downloaded and must cover the window. In the Strategy Creator a missing one is a hard error; **in the Optimizer it degrades silently** — the run continues without intrabar and is still recorded as having used it. Confirm the finer dataset exists before configuring a run that depends on it.
+
+### Robustness: Market Monte Carlo (price paths)
+
+The Trade Monte Carlo reshuffles **trades**. This one re-runs the backtest of ONE saved strategy, with its own parameters, over hundreds of altered **price histories**, and answers three questions with three verdicts that are never averaged:
+
+| Pillar | Question | What runs |
+|---|---|---|
+| Perturbation | Does the result depend on the exact path? | Light noise, shifted candles, real days reordered within their month |
+| Stress | Does it survive the worst? | Crash presets anchored on measured crashes, replicas of real events, a breaking point |
+| Luck | Is there an edge at all? | Market permutation, deflated Sharpe, out-of-sample loss of the optimizer's choice |
+
+The gate passes only when all three pass. Configure it with `configure_optimization(robustness={"price_paths": {...}})`; it runs **alone** (no walk-forward or Trade Monte Carlo beside it; intrabar may stay on and should for a strategy with stops). When it completes it is attached to the strategy; read it with `get_price_paths_result`.
+
+**Three thresholds are the user's own**, set before the run and saved with it. Ask for them; do not leave the defaults by inertia:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `dd_limit_pct` | 30 | The drawdown the user would not accept live |
+| `max_breach_pct` | 10 | Of each stress scenario's placements, the most that may reach that drawdown |
+| `min_profitable_pct` | 80 | Of each family of similar histories, the fewest that must make money |
+
+Both shares are judged by their 95 % interval, so some limits cannot be proven with the counts a run has. With 61 placements, even none breaching leaves the interval up to 5.9 %. A family may stop at 100 histories, where all of them profitable still means a floor of 96.3 %. `validate_price_paths` warns about both. Every other threshold is fixed and versioned (`get_price_paths_catalog`).
+
+What the luck verdict rests on:
+- **With an optimization behind the strategy** (it was saved from an Optimizer run), its candidates deflate the Sharpe and give the out-of-sample loss. With a Hold-Out, the permutation shuffles only what comes after the cut.
+- **Without one** (written in the Code Creator, by hand or with you), nothing records how many variants were tried before this one. `luck.variants_tried` declares it (default 10): the deflated Sharpe discounts the best of that many, and the result says `n_basis: "declared"`. Ask the user how many versions they tried, counting the ones you wrote with them; when in doubt, more is safer than fewer. With an optimization behind the strategy, its recorded trials count and the field is ignored.
+
+Read the quality block before any verdict: `complete`, `identity_ok`, `failed_paths`, and whether the altered histories still look like the market.
 
 ### Metric filters
 

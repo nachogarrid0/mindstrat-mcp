@@ -591,7 +591,11 @@ def _panel_parameter_rows(
 
     def row_for(name: str, spec: Any, active: bool) -> dict[str, Any]:
         spec = spec if isinstance(spec, dict) else {}
-        default = spec.get("default", base.get(name))
+        # The strategy's own value is its default: a strategy saved from a
+        # cycle keeps the ranges of the run it came from, whose defaults are
+        # that run's starting point, not the cycle's parameters (the screen
+        # reads the same way; final audit 2026-12-07).
+        default = base[name] if name in base else spec.get("default")
         return {
             "id": known_ids.get(name) or str(uuid.uuid4()),
             "name": name,
@@ -665,13 +669,17 @@ async def configure_optimization(
         raise McpToolError(f"Strategy {strategy_id} has no source code to optimize")
 
     ranges = parameter_ranges or sync.get("param_ranges") or {}
-    if not ranges:
+    # The Market Monte Carlo runs the saved strategy's own parameters: it
+    # searches nothing, so it needs no ranges (a strategy saved from the Code
+    # Creator has none).
+    price_paths_on = _panel_price_paths((robustness or {}).get("price_paths"))["enabled"]
+    if not ranges and not price_paths_on:
         raise McpToolError(
             "No parameter ranges to search. Call prepare_optimization and pass "
             "parameter_ranges explicitly."
         )
     base = base_parameters or sync.get("base_params") or {}
-    ranges = _with_defaults(ranges, base)
+    ranges = _with_defaults(ranges, base) if ranges else {}
 
     header = await client.get(f"/strategies/datasets/{dataset_id}")
     if not isinstance(header, dict):
@@ -709,6 +717,19 @@ async def configure_optimization(
     merged["intrabar"] = _panel_intrabar(
         merged.get("intrabar"), (robustness or {}).get("intrabar")
     )
+    merged["pricePaths"] = _panel_price_paths((robustness or {}).get("price_paths"))
+    if merged["pricePaths"]["enabled"] and (
+        merged["walkForward"].get("enabled") or merged["monteCarlo"].get("enabled")
+    ):
+        # The backend refuses it too (price_paths.exclusive), but only at
+        # start; said here, the configuration is never saved in a state the
+        # screen would show and the start would reject.
+        raise McpToolError(
+            "The Market Monte Carlo (robustness.price_paths) runs alone: its cycles "
+            "are its paths. Leave walk_forward and monte_carlo out of this "
+            "configuration; intrabar may stay on, and should for a strategy "
+            "with stops or take-profits."
+        )
     aux = _panel_auxiliary(
         auxiliary_snapshot_ids
         if auxiliary_snapshot_ids is not None
@@ -801,7 +822,12 @@ async def configure_optimization(
         "runtime": {
             "workers": resolved_workers,
             "max_ram_pct": resolved_ram,
-            "source": "this call" if workers is not None else "the user's Optimizer settings",
+            "source": (
+                "this call" if workers is not None and max_ram_pct is not None
+                else "this call (workers); the user's Optimizer settings (RAM cap)" if workers is not None
+                else "this call (RAM cap); the user's Optimizer settings (workers)" if max_ram_pct is not None
+                else "the user's Optimizer settings"
+            ),
         },
         "searching": {
             name: {k: spec.get(k) for k in ("from", "to", "step")}
@@ -910,6 +936,18 @@ def _panel_intrabar(current: Any, intrabar: Any) -> dict[str, Any]:
         # "" means let the app pick the recommended finer timeframe.
         "timeframe": str(intrabar.get("intrabar_timeframe") or intrabar.get("timeframe") or ""),
     }
+
+
+def _panel_price_paths(price_paths: Any) -> dict[str, Any]:
+    """The Market Monte Carlo as the screen's form stores it: the backend's own
+    configuration (get_price_paths_catalog's fields, snake_case) plus
+    ``enabled``. ``True`` or ``{}`` turns it on with the defaults. Never
+    inherited: left out, it is off."""
+    if price_paths is True:
+        return {"enabled": True}
+    if not isinstance(price_paths, dict):
+        return {"enabled": False}
+    return {**price_paths, "enabled": bool(price_paths.get("enabled", True))}
 
 
 async def _label_aux(client: BackendClient, aux: dict[str, Any]) -> dict[str, Any]:
@@ -1029,7 +1067,15 @@ def _robustness_echo(preset: dict[str, Any]) -> dict[str, Any]:
     wf = preset.get("walkForward") or {}
     mc = preset.get("monteCarlo") or {}
     intrabar = preset.get("intrabar") or {}
+    pp = preset.get("pricePaths") or {}
     return {
+        "price_paths": (
+            {k: pp[k] for k in ("depth", "dd_limit_pct", "max_breach_pct", "min_profitable_pct",
+                                "perturbation", "stress", "breaking", "luck") if k in pp}
+            or "on, with the catalogue's defaults"
+            if pp.get("enabled")
+            else "off"
+        ),
         "intrabar": (
             {"timeframe": intrabar.get("timeframe") or "auto"}
             if intrabar.get("enabled")
@@ -1226,6 +1272,18 @@ async def get_optimization_status(
         )
     else:
         result["note"] = "cycles_saved grows while the run is active."
+    if "PricePaths" in str(info.get("robust_methods") or ""):
+        # Its cycles are altered histories of one strategy, not candidates:
+        # there is nothing to shortlist or save, and the "best" is one
+        # history's luck, not a result.
+        result.pop("best_profit", None)
+        result["next_step"] = (
+            "A Market Monte Carlo run: its cycles are altered price histories of one "
+            "saved strategy, not candidates. Read the verdict with "
+            "get_price_paths_result(opt_id) once finished, and check its quality "
+            "block (complete, identity_ok, failed_paths) before trusting it; a "
+            "completed run is attached to the strategy on its own."
+        )
     if "WalkForwardRolling" in str(info.get("robust_methods") or ""):
         if info.get("status") == "failed":
             result["rolling_check"] = (

@@ -25,6 +25,7 @@ from .. import config
 from ..client import BackendClient
 from ..errors import McpToolError
 from ..shaping import clamp_limit, envelope, paginate, round_numbers, strip_bulk
+from . import price_paths as price_paths_tools
 
 # Backends page these endpoints at a fixed 100 records.
 BACKEND_PAGE_SIZE = 100
@@ -44,6 +45,11 @@ _RESULTS_LOCATION = {
         "and the full breakdown in get_cycle_robustness."
     ),
     "WalkForwardRolling": "Run level: the folds and curves in this response.",
+    "PricePaths": (
+        "Run level: the verdict in this response, every pillar's figures in "
+        "get_price_paths_result. Its cycles are the altered histories, not "
+        "candidates."
+    ),
     "IntrabarSimulation": (
         "Not a result: it changes how every cycle is simulated, resolving which "
         "of TP/SL was touched first inside a bar."
@@ -57,7 +63,14 @@ def _summarise_robustness(robustness: Any) -> Any:
         return robustness
     summary: dict[str, Any] = {}
     for test_name, entries in robustness.items():
-        if test_name == "WalkForwardRolling" and isinstance(entries, dict):
+        if test_name == "PricePaths" and price_paths_tools.is_run_bucket(entries):
+            # One run-level document holding every path and curve: the
+            # verdict, never the evidence (get_price_paths_result has the rest).
+            summary[test_name] = {
+                **(price_paths_tools.digest(entries) or {}),
+                "hint": "Every pillar's figures: get_price_paths_result(opt_id).",
+            }
+        elif test_name == "WalkForwardRolling" and isinstance(entries, dict):
             # A run-level document, not a per-cycle map. The folds count IS
             # the verification the doctrine demands: a rolling run killed by
             # RAM reads 'finished' with 0 folds and no error.
@@ -110,6 +123,17 @@ def _shape_detail(payload: dict[str, Any], include_code: bool) -> dict[str, Any]
             strategy["strategy_code"] = None
             strategy["strategy_code_lines"] = len(code.splitlines())
             result["strategy"] = strategy
+
+    robustness = payload.get("robustness")
+    if price_paths_tools.is_run_bucket((robustness or {}).get("PricePaths") if isinstance(robustness, Mapping) else None):
+        # A strategy's Market Monte Carlo carries every path and curve of its run.
+        result["robustness"] = {
+            **(result.get("robustness") or {}),
+            "PricePaths": {
+                **(price_paths_tools.digest(robustness["PricePaths"]) or {}),
+                "hint": "Every pillar's figures: get_price_paths_result(opt_id).",
+            },
+        }
 
     trades = payload.get("trades")
     if isinstance(trades, list):

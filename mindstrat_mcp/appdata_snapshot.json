@@ -142,7 +142,7 @@
           "title": "Best strategies settings",
           "showCurve": "Show PnL mini curve",
           "showHoldout": "Show Hold-Out / Walk-Forward results",
-          "showMonteCarlo": "Show Monte Carlo results",
+          "showMonteCarlo": "Show Trade Monte Carlo results",
           "keepBest": "Keep N best results (Max 20)",
           "keepBestHint": "The system will keep only the 20 best strategies in memory to avoid interface freezes.",
           "keepBestPlaceholder": "Limited to 20",
@@ -168,7 +168,7 @@
         "searchPlaceholder": "Search by parameters",
         "minMetricPlaceholder": "Min",
         "onlyPositive": "Only positive metrics",
-        "withMonteCarlo": "With Monte Carlo",
+        "withMonteCarlo": "With Trade Monte Carlo",
         "clearFilters": "Clear filters",
         "emptyState": "As optimization results arrive, you will see the best parameters here.",
         "notApproved": "Not approved"
@@ -275,7 +275,7 @@
         "help": "Each row represents a fold. The orange block is the training window and green is validation. In rolling, each new fold shifts forward by one validation window."
       },
       "montecarlo": {
-        "title": "Monte Carlo Configuration",
+        "title": "Trade Monte Carlo Configuration",
         "simulations": "Simulations per mode",
         "perturbationModes": "Perturbation Modes",
         "trigger": "Trigger",
@@ -359,8 +359,8 @@
         "groupExecution": "Execution fidelity",
         "holdoutValidation": "Hold-Out Validation",
         "rollingWalkForward": "Rolling Walk-Forward",
-        "monteCarloSection": "Monte Carlo",
-        "mcDisabledRolling": "Monte Carlo can't be combined with Walk-Forward Rolling",
+        "monteCarloSection": "Trade Monte Carlo",
+        "mcDisabledRolling": "Trade Monte Carlo can't be combined with Walk-Forward Rolling",
         "intrabarSimulation": "Intrabar Simulation",
         "testExplanations": {
           "holdoutValidation": "Splits your history into two parts: \"train\" and \"validation\" (typically 70/30). Optimizes the strategy on \"train\" only, then runs the best found parameters on \"validation\" — data the optimization never saw. If \"train\" results don't hold on \"validation\", there's overfitting: you memorized the past instead of finding a real \"Edge\" / statistical advantage.",
@@ -370,7 +370,7 @@
         },
         "configureHoldout": "Configure Hold-Out",
         "configureRolling": "Configure Rolling Walk-Forward",
-        "configureMonteCarlo": "Configure Monte Carlo",
+        "configureMonteCarlo": "Configure Trade Monte Carlo",
         "configureIntrabar": "Configure Intrabar Simulation",
         "trainPct": "Train %",
         "valPct": "Validation %",
@@ -403,7 +403,7 @@
         },
         "walkForwardRolling": "Walk-Forward Rolling",
         "holdOut": "Hold-Out",
-        "monteCarlo": "Monte Carlo",
+        "monteCarlo": "Trade Monte Carlo",
         "rollingDescription": "Compares training and validation profit per fold to validate multiple windows.",
         "holdoutDescription": "Compares training and validation profit of the configured Hold-Out cut.",
         "monteCarloDescription": "Evolution of pass rate and log of executions emitted by the distributed backend.",
@@ -412,7 +412,7 @@
         "mcRobustness": "Robustness: {{pct}}% ({{label}})",
         "mcWaiting": "Waiting for robustness score...",
         "mcExecutions": "{{count}} executions.",
-        "mcEmpty": "Activate Monte Carlo and wait for results to visualize the robustness score.",
+        "mcEmpty": "Activate Trade Monte Carlo and wait for results to visualize the robustness score.",
         "noDataTitle": "No data available",
         "noDataDescription": "Adjust robustness configurations and wait for backend results to visualize this view."
       },
@@ -450,8 +450,8 @@
         "wfMinFolds": "Rolling Walk-Forward requires at least 2 folds.",
         "wfSum100": "Optimization and validation percentages must sum to 100%.",
         "wfTriggerZero": "Walk Forward trigger needs a minimum cycle greater than zero.",
-        "mcNoMode": "Enable at least one Monte Carlo mode to generate synthetic curves.",
-        "mcTriggerZero": "Monte Carlo trigger needs a minimum cycle greater than zero."
+        "mcNoMode": "Enable at least one Trade Monte Carlo mode to generate synthetic curves.",
+        "mcTriggerZero": "Trade Monte Carlo trigger needs a minimum cycle greater than zero."
       },
       "sections": {
         "capital": "Capital & Management",
@@ -476,6 +476,7 @@
         "rollingPersistFailed": "Could not save the Walk-Forward Rolling result.",
         "waitFinishing": "Wait for the previous run to finish wrapping up.",
         "auxMarketMismatch": "An auxiliary dataset is from another exchange or market. It must be from the same one as the main dataset: choose another auxiliary.",
+        "planLocked": "Trade Monte Carlo, Market Monte Carlo and Rolling Walk-Forward require the Pro or Elite plan.",
         "waitPersistence": "Wait for history slice to finish saving.",
         "selectStrategy": "Select a valid strategy before starting optimization.",
         "loadHistory": "Load a valid history before starting optimization.",
@@ -544,6 +545,447 @@
           "triggerCycles": "every {{count}} cycles",
           "triggerNewBest": "on new best",
           "triggerEveryPass": "every passed"
+        }
+      },
+      "pricePaths": {
+        "title": "Market Monte Carlo",
+        "explanation": "Re-runs the saved strategy on thousands of altered price histories and answers three questions separately: does it hold on similar histories?, does it survive the worst?, is there an edge or is it luck? It runs alone, on a saved strategy.",
+        "configure": "Configure Market Monte Carlo",
+        "summary": "{{depth}} · {{scenarios}} scenarios",
+        "exclusiveHint": "Turn off Market Monte Carlo to use this test.",
+        "needsSaved": "Market Monte Carlo runs on a saved strategy: insert one from the library.",
+        "attached": "Market Monte Carlo result added to the saved strategy.",
+        "lead": "Each path is an altered price history and a cycle of the run. When it ends, the result is attached to the saved strategy on its own.",
+        "sections": {
+          "general": "General",
+          "limits": "Your limits",
+          "perturbation": "Perturbation: does it hold on similar histories?",
+          "stress": "Stress: does it survive the worst?",
+          "custom": "Custom scenarios",
+          "luck": "Luck: is there an edge or is it luck?"
+        },
+        "depth": "Depth",
+        "depthQuick": "Quick",
+        "depthFull": "Full",
+        "ddLimit": "Drawdown limit (%)",
+        "maxBreach": "Placements that may pass your limit (%)",
+        "minProfitable": "Similar histories that must make money (%)",
+        "seed": "Seed",
+        "hints": {
+          "depth": "Quick: up to 200 paths per family. Full: up to 1,000. Each family stops earlier once its result is stable.",
+          "ddLimit": "The drawdown you would not accept live. A stress scenario that goes past it counts as broken.",
+          "maxBreach": "Of the placements of each stress scenario, how many may pass your drawdown limit. Judged with the margin of error: it passes if all of it lies below this value, it fails if all of it lies above.",
+          "minProfitable": "Of the similar histories of each family, how many must end up making money. Judged with the margin of error: it passes if all of it lies above this value, it fails if all of it lies below.",
+          "seed": "The same seed gives the same paths: the run can be repeated.",
+          "placements": "How many moments each scenario is tried at. They are chosen among the moments when the strategy holds a position the scenario goes against.",
+          "breaking": "Searches for the smallest drop that breaks your drawdown limit, over 1 h, 12 h, 3 days and 7 days.",
+          "jitter": {
+            "light": "Moves each candle by about 0.05 of its average range (ATR), with an offset that carries over from one candle to the next, and stretches or shortens the wicks by about 10 %. It adds no trend and no extra range, and every candle stays valid. It answers whether the strategy depends on exact prices.",
+            "standard": "Twice the light noise: about 0.10 ATR per candle and wicks about 20 % longer or shorter. This family runs by default.",
+            "strong": "About 0.20 ATR per candle and wicks about 35 % longer or shorter. Demanding: it shows how much noise it takes for the strategy to start failing."
+          },
+          "shifted": "The same real sub-candles, grouped into candles that open later: for example, 1 h candles starting at :15, :30 and :45 instead of on the hour. No price is invented. It answers whether the strategy depends on the minute the exchange cuts its candles. It needs intrabar on: without finer candles, this family does not run.",
+          "block": "Cuts the history into whole days and, inside windows of two weeks or more, puts them back in a random order, each day once. Every window ends where the real one ends, so the sequence of bull, bear and volatile markets stays in place: the path inside each window changes. Each block lasts at least as long as the strategy's average position. It answers whether the strategy depends on the exact order of the days.",
+          "maxExposure": "Adds one more placement to each scenario: the moment the strategy holds the most position over the scenario's span. It is the worst place for the event to arrive.",
+          "permutation": "Shuffles the order of the candles: the same set of candles in another order, with the same final price. Trends, volatility streaks and every pattern are lost, so a strategy with a real edge has to beat almost every shuffled version. It only decides on the stretch after the Hold-Out cut of the optimization the strategy came from; without that cut, the result is shown but does not count, because the parameters were chosen looking at that same data.",
+          "detrend": "The shuffled versions end where they started, without the real market's trend. That way, profit that comes from following the trend counts in the strategy's favor. Off (the default), the shuffled versions keep the trend and the strategy has to win by when it enters and exits, not by where the market went.",
+          "pbo": "Takes the variants the optimization behind the strategy tried, cuts the history into 16 pieces and combines them in halves: in each combination it picks the variant that made the most in one half and checks whether it loses money in the other. That out-of-sample loss rate decides; the probability of overfitting (PBO) is shown as information. Without an optimization behind the strategy, it does not run.",
+          "dsr": "The strategy's Sharpe, discounted by how many variants were tried to find it: try enough of them and one comes out well by luck. Variants that closely resemble each other (correlation 0.75 or more) count as one. If the optimization had a Hold-Out, it is measured on the stretch where the choice was made. Without an optimization behind the strategy, it discounts the variants you declare below.",
+          "variantsTried": "How many versions of this strategy you tried before keeping this one: by hand, with the AI, with other parameters or other rules. If the strategy does not come from an optimization in the app, the deflated Sharpe discounts the best of that many tries: try enough and one comes out well by luck. If it comes from an optimization, the combinations the Optimizer tried count and this number is not used. 10 by default; when in doubt, more is safer than fewer.",
+          "presets": {
+            "flash_wick": "A single candle with a −12 % wick that closes just below (−4 %) and rebounds +9 % within 24 h. For about 3 hours the spread is multiplied by 20 and stops fill at the candle's extreme, not at their level. It tests the stops.",
+            "capitulation": "−50 % over about 6 days, in two legs, with 70 % of it in the last day and the worst hour at −19 %; then a +45 % rebound within 24 h. Volatility rises ×5 and comes back slowly over a month. It tests strategies that buy dips or stay long.",
+            "sell_week": "−30 % over 6 days, in 3 legs with 6 % bounces, and the price does not recover. Altcoins fall 1.3 times what BTC falls. It tests buying bounces that don't hold.",
+            "sell_week_btc": "The same sell week, specific to BTC: altcoins fall 0.7 times what BTC falls. It changes the result of strategies that trade an altcoin watching BTC as an auxiliary, or the other way round; on BTC without auxiliaries of another asset it gives the same as the sell week.",
+            "squeeze": "+35 % within 24 h (altcoins +80 %), with volatility ×3. It tests strategies that sell short.",
+            "dead_market": "120 days of low volatility (30 % a year on BTC) and no trend. It tests strategies that need movement to cover their costs, such as trend followers.",
+            "long_bear": "−55 % over 250 days, with two −15 % days inside it; volatility unchanged. It tests strategies that only buy or that average down.",
+            "liquidity_crunch": "One day with the spread ×10, volatility ×3, a third of the market's depth (your orders move the price more) and stops filled at the candle's extreme. It tests execution more than direction."
+          },
+          "replica": "Splices the real stretch of the event, from the same asset, into another moment of your history: from the peak to the trough, with the day before and what came after, joined at both ends. It needs the data for that stretch downloaded; without it, the replica is skipped and the validation says so.",
+          "customPlacement": "Where the scenario's anchor falls. Random: at as many random moments as the count says. Max exposure: where the strategy holds its largest position. At entries: at as many of the strategy's entries as the count says."
+        },
+        "opHints": {
+          "inject_move": "A drop (negative size) or a rally (positive) ending at the anchor, measured the way crashes are: from the start to the extreme, wick included. It can be split into legs with bounces, concentrated in the last day, and given a worst hour, a wick at the extreme, what happens in the next 24 hours and whether the price stays at the new level or recovers.",
+          "scale_vol": "Multiplies volatility, or brings it to an annual level, around the anchor: it ramps up for some hours before, holds, then comes back, at once or gradually. The trend is kept; the noise around it grows.",
+          "set_drift": "From the anchor and for the hours you set, the price moves a fixed total: added to the real move or replacing it.",
+          "scale_wicks": "Multiplies the length of the wicks inside the window; opens and closes do not change.",
+          "set_wick": "Gives the anchor candle a wick of that size, down or up. It only lengthens it, never shortens it.",
+          "splice": "Replaces the stretch of your history around the anchor with a stored real event, from the same asset, joined at both ends. Its moves can be multiplied and its volume is scaled to yours.",
+          "jitter": "Light noise over the whole history, like the perturbation family's: an offset per candle measured in ATR and wicks that stretch or shorten.",
+          "phase_shift": "Cuts the chart's candles later, like the shifted-candles family.",
+          "scale_volume": "Multiplies the volume inside the window. It matters if the strategy reads volume, or if its slippage or the market impact depend on it.",
+          "link_assets": "Carries the scenario's moves to the auxiliaries of another asset, by asset class. Without this operation, those auxiliaries stay as in the real history.",
+          "costs": "Slippage per candle inside the window: your strategy's own (or a floor, if it has none) multiplied by the spread you choose and by how much volatility rose against the real history at that moment, with a cap.",
+          "impact": "Adds the impact of your orders: how much an order of your size moves the price, given the candle's volatility and the traded volume (the square-root rule).",
+          "stop_fill": "How stops fill inside the window: at their level, at the candle's extreme, or part of the way between the two."
+        },
+        "fieldHints": {
+          "common": {
+            "at_hours": "Shifts this operation relative to the scenario's anchor, in hours (negative = before). For a drop or a rally, the anchor is the extreme of the move.",
+            "hours_before": "How many hours before the anchor it starts to apply. If this field and the next are empty, it applies to the whole history.",
+            "hours_after": "How many hours after the anchor it stops applying. If this field and the previous one are empty, it applies to the whole history."
+          },
+          "inject_move": {
+            "depth": "The size as a fraction: -0.30 is a 30 % drop, 0.35 a 35 % rally. Measured from the start to the extreme, wick included.",
+            "hours": "How many hours it takes from the start to the extreme.",
+            "final_24h_share": "How much of the move happens in the last 24 hours, from 0 to 1 (0.7 = 70 %). Real crashes put most of it at the end.",
+            "legs": "How many legs the move is split into, from 1 to 6.",
+            "bounce": "The bounce between legs, as a fraction (0.06 = 6 %).",
+            "worst_bar": "The worst hour, from open to extreme, as a fraction with the same sign as the move (-0.19 = a −19 % hour). Empty: it follows from the rest.",
+            "trough_wick": "The wick of the extreme candle, as a fraction (0.14 = 14 %).",
+            "rebound_24h": "How much the price moves in the next 24 hours, measured from the extreme (0.45 = a 45 % rebound).",
+            "level_after": "Keep: the price stays at the new level. Recover: it goes back to the previous level over the days you set.",
+            "recover_days": "Over how many days it goes back to the previous level. Only with Recover."
+          },
+          "scale_vol": {
+            "k": "How much volatility is multiplied by (3 = triple). Use this field or the target volatility, not both.",
+            "target_vol": "The annual volatility the price is brought to, as a fraction (0.30 = 30 % a year). Use this field or the multiplier, not both.",
+            "ramp_hours": "How many hours before the anchor it starts to rise.",
+            "hold_hours": "How many hours it holds after the anchor.",
+            "half_life_hours": "After holding, how many hours it takes for half the increase to fade. Empty: back to normal at once."
+          },
+          "set_drift": {
+            "total": "The total move as a fraction (-0.55 = −55 %).",
+            "hours": "How many hours it lasts, from the anchor.",
+            "mode": "Add: added to the real move of those hours. Replace: the stretch ends with exactly that move."
+          },
+          "scale_wicks": {
+            "lower": "Multiplier of the lower wicks (2 = twice as long, 0 = no wick).",
+            "upper": "Multiplier of the upper wicks (2 = twice as long, 0 = no wick)."
+          },
+          "set_wick": {
+            "pct": "The wick's length, measured from the candle's body, as a fraction (0.12 = 12 %).",
+            "side": "Lower: the wick points down. Upper: it points up."
+          },
+          "splice": {
+            "event": "The real event that is spliced in.",
+            "pre_hours": "How many hours before the anchor the spliced stretch starts. Empty: the event's own (from the peak, with the day before).",
+            "post_hours": "How many hours after the anchor it ends. Empty: the event's own.",
+            "beta": "Multiplies the moves of the spliced stretch (1 = as is, 1.5 = 50 % stronger)."
+          },
+          "jitter": {
+            "at_hours": "This operation does not use the anchor: it applies to the whole history.",
+            "k": "The size of the noise, in ATRs per candle (0.10 = standard noise).",
+            "sigma_w": "How much the wicks stretch or shorten (0.20 = about 20 %).",
+            "phi": "How much the offset carries over from one candle to the next, from 0 to 0.99 (0.7 by default).",
+            "seed": "The same seed gives the same noise."
+          },
+          "phase_shift": {
+            "at_hours": "This operation does not use the anchor: it applies to the whole history.",
+            "minutes": "How many minutes later the candles open. It must be a multiple of the intrabar timeframe and less than one chart candle."
+          },
+          "scale_volume": {
+            "k": "How much volume is multiplied by (0.5 = half, 3 = triple)."
+          },
+          "link_assets": {
+            "at_hours": "This operation does not use the anchor: it applies to the whole history.",
+            "alt_beta": "How much an altcoin moves for every 1 % BTC moves (1.3 by default). If the main asset is an altcoin and the auxiliary is BTC, the inverse is used; between assets of the same class, 1."
+          },
+          "costs": {
+            "spread_mult": "Multiplies the base cost (20 = twenty times the normal slippage).",
+            "vol_elasticity": "How closely cost follows volatility: 1 = rises in the same proportion, 0 = does not follow it.",
+            "cap": "The cap on what volatility can multiply (10 = at most ten times).",
+            "floor_bps": "The base cost in basis points for a strategy with no slippage set. Without this floor, a strategy with 0 slippage pays nothing extra."
+          },
+          "impact": {
+            "y": "The coefficient of the square-root rule (0.5 by default; higher = more impact).",
+            "depth_mult": "Divides the market's depth (3 = a third of the available volume: your orders move the price more)."
+          },
+          "stop_fill": {
+            "mode": "At the stop: fills at its level. Candle extreme: at the candle's worst price. Penetration: part of the way, set by the multiplier.",
+            "k": "Only with Penetration: how much of the way between the stop and the candle's extreme it runs before filling (0.5 = half)."
+          }
+        },
+        "help": {
+          "limits": "The three values that depend on you. They are saved with the run. Every other threshold is the same for everyone.",
+          "perturbation": "Histories like the real one: a little noise in the candles, the candles cut at another time and blocks of the same month reordered.",
+          "stress": "Drops and rallies measured in real crises, placed at different moments of your history, with costs that rise with volatility. The numbers are BTC's; on ETH and altcoins they are scaled by how much those assets moved in the same crises.",
+          "custom": "Build your own scenario with the same operations the presets use, or paste one as JSON.",
+          "luck": "Compares your strategy against versions of the market with no structure, and discounts how many combinations were tried to find it."
+        },
+        "jitter": {
+          "light": "Light noise",
+          "standard": "Standard noise",
+          "strong": "Strong noise"
+        },
+        "shifted": "Shifted candles",
+        "block": "Reordered blocks",
+        "presets": {
+          "flash_wick": {
+            "name": "Flash wick",
+            "anchor": "Oct 10 2025: a −12 % wick in one candle, spread ×20, stops at the extreme"
+          },
+          "capitulation": {
+            "name": "Capitulation",
+            "anchor": "Mar 2020 / May 2021: −50 % in ~6 days, worst hour −19 %"
+          },
+          "sell_week": {
+            "name": "Sell-off week",
+            "anchor": "LUNA, FTX, Aug 2024: −30 % over 6 days, in 3 legs"
+          },
+          "sell_week_btc": {
+            "name": "Sell-off week (BTC only)",
+            "anchor": "Dec 2026, the quantum scare: the same week, altcoins fall less"
+          },
+          "squeeze": {
+            "name": "Short squeeze",
+            "anchor": "+35 % in 24 h, volatility ×3. Against shorts"
+          },
+          "dead_market": {
+            "name": "Dead market",
+            "anchor": "Jun–Oct 2023: 120 days of low volatility, no trend"
+          },
+          "long_bear": {
+            "name": "Long bear market",
+            "anchor": "2022: −55 % over 250 days, with two −15 % days"
+          },
+          "liquidity_crunch": {
+            "name": "Liquidity crunch",
+            "anchor": "One day with spread ×10, volatility ×3 and stops at the extreme"
+          },
+          "replica_covid_2020": {
+            "name": "Replica: COVID 2020",
+            "anchor": "The real history of March 2020, spliced in elsewhere"
+          },
+          "replica_luna_2022": {
+            "name": "Replica: LUNA 2022",
+            "anchor": "The real history of May 2022, spliced in elsewhere"
+          },
+          "replica_ftx_2022": {
+            "name": "Replica: FTX 2022",
+            "anchor": "The real history of November 2022, spliced in elsewhere"
+          },
+          "replica_tariffs_2025": {
+            "name": "Replica: tariffs 2025",
+            "anchor": "The real history of October 10 2025, spliced in elsewhere"
+          },
+          "replica_quantum_2026": {
+            "name": "Replica: quantum crash 2026",
+            "anchor": "The real history of December 2026 (provisional: still unfolding)"
+          }
+        },
+        "placements": "Placements per scenario",
+        "maxExposure": "Also try where it is most exposed",
+        "breaking": "Breaking point",
+        "customEmpty": "No custom scenarios.",
+        "customUnnamed": "Unnamed scenario",
+        "remove": "Remove",
+        "addScenario": "+ Add scenario",
+        "permutation": "Market permutation",
+        "detrend": "Without trend",
+        "pbo": "Probability of overfitting (PBO)",
+        "dsr": "Deflated Sharpe",
+        "variantsTried": "Variants tried before",
+        "validate": "Validate and estimate time",
+        "validating": "Validating…",
+        "estimate": "Up to {{paths}} paths, about {{minutes}} min with {{workers}} workers.",
+        "warnings": {
+          "commission_zero": "Commission is zero: the results carry no costs.",
+          "slippage_none": "Slippage is off: reactive costs only raise the commission.",
+          "event_data_missing": "Data is missing for these replicas, which will be skipped: {{events}}.",
+          "no_source_optimization": "The strategy does not come from an optimization: the deflated Sharpe discounts the {{variants}} variants you declared, and there is no PBO.",
+          "few_trades": "Few trades ({{trades}}): the results will be noisy.",
+          "intrabar_unavailable": "There is no intrabar data for this history: the test runs without it.",
+          "breach_limit_unprovable": "With {{n}} placements per scenario, \"at most {{limit}} %\" cannot be proven: even with none reaching the limit, the margin goes up to {{top}} %. Raise the placements or the limit.",
+          "profitable_limit_unprovable": "A family may stop at {{n}} histories: even if every one makes money, the margin goes down to {{floor}} %, so \"at least {{limit}} %\" cannot be proven. Lower the limit."
+        },
+        "events": {
+          "covid_2020": "COVID 2020",
+          "luna_2022": "LUNA 2022",
+          "ftx_2022": "FTX 2022",
+          "tariffs_2025": "Tariffs 2025",
+          "quantum_2026": "Quantum crash 2026"
+        },
+        "customSeverity": "{{name}}: {{label}}",
+        "severity": {
+          "within_history": "within what has happened",
+          "beyond_history": "beyond what has happened",
+          "beyond_record": "beyond the record",
+          "near_record": "near the record"
+        },
+        "ops": {
+          "inject_move": "Price move",
+          "scale_vol": "Scale volatility",
+          "set_drift": "Drift",
+          "scale_wicks": "Scale wicks",
+          "set_wick": "Single wick",
+          "splice": "Splice a real event",
+          "jitter": "Noise",
+          "phase_shift": "Shift candles",
+          "scale_volume": "Scale volume",
+          "link_assets": "Drag other assets",
+          "costs": "Costs",
+          "impact": "Market impact",
+          "stop_fill": "Stop fills"
+        },
+        "fields": {
+          "at_hours": "At (h)",
+          "depth": "Move (fraction)",
+          "hours": "Duration (h)",
+          "final_24h_share": "Share in the last 24 h",
+          "legs": "Legs",
+          "bounce": "Bounce between legs",
+          "worst_bar": "Worst candle",
+          "trough_wick": "Trough wick",
+          "rebound_24h": "Rebound in 24 h",
+          "level_after": "Level after",
+          "recover_days": "Days to recover",
+          "k": "Multiplier",
+          "target_vol": "Target volatility",
+          "ramp_hours": "Ramp (h)",
+          "hold_hours": "Hold (h)",
+          "half_life_hours": "Half-life (h)",
+          "total": "Total change",
+          "mode": "Mode",
+          "pct": "Size (fraction)",
+          "side": "Side",
+          "lower": "Lower wick ×",
+          "upper": "Upper wick ×",
+          "hours_before": "Hours before",
+          "hours_after": "Hours after",
+          "event": "Event",
+          "source": "Source",
+          "pre_hours": "Hours before",
+          "post_hours": "Hours after",
+          "beta": "Beta",
+          "alt_beta": "Altcoin beta",
+          "sigma_w": "Wick noise",
+          "phi": "Persistence",
+          "seed": "Seed",
+          "minutes": "Minutes",
+          "spread_mult": "Spread ×",
+          "vol_elasticity": "Volatility sensitivity",
+          "cap": "Cap ×",
+          "floor_bps": "Floor (bps)",
+          "y": "Coefficient",
+          "depth_mult": "Depth ×"
+        },
+        "values": {
+          "add": "Add",
+          "replace": "Replace",
+          "keep": "Keep",
+          "recover": "Recover",
+          "lower": "Lower",
+          "upper": "Upper",
+          "at_stop": "At the stop",
+          "bar_extreme": "Candle extreme",
+          "penetration": "Penetration",
+          "random": "Random",
+          "max_exposure": "Max exposure",
+          "entries": "At entries",
+          "date": "Date",
+          "regime": "Regime"
+        },
+        "catalogLoading": "Loading the scenario catalog…",
+        "scenarioName": "Name",
+        "placement": "Placement",
+        "placementModes": {
+          "random": "Random",
+          "max_exposure": "Max exposure",
+          "entries": "At entries"
+        },
+        "addOperation": "+ Add operation",
+        "json": "JSON",
+        "cancel": "Cancel",
+        "addToRun": "Add",
+        "jsonInvalid": "The JSON is not a scenario: it needs an \"ops\" list.",
+        "importJson": "Import JSON",
+        "errors": {
+          "generic": "Market Monte Carlo refused the configuration ({{code}}).",
+          "validate_failed": "The configuration could not be validated.",
+          "exclusive": "This test runs alone: turn off Rolling, Hold-Out and Trade Monte Carlo.",
+          "saved_only": "This test runs on a saved strategy.",
+          "saved_not_found": "The saved strategy was not found.",
+          "invalid_config": "The test's configuration is not valid.",
+          "history_unavailable": "This strategy's history is no longer available.",
+          "timeframe_unknown": "The history's timeframe is not recognized.",
+          "unknown_preset": "One of the preset scenarios does not exist.",
+          "scenario_invalid": "A custom scenario is not valid.",
+          "cycle_not_saveable": "A perturbed path cannot be saved as a strategy: it is evidence about the strategy.",
+          "attach_refused": "The result could not be attached to the strategy.",
+          "other_strategy": "That run belongs to another strategy.",
+          "analysis_failed": "This run's analysis could not be computed.",
+          "base_error": "The strategy failed on its own history: the test cannot start.",
+          "base_no_trades": "The strategy makes no trades on its history: there is nothing to measure.",
+          "identity_failed": "The identity check failed: with zero noise the original backtest was not reproduced.",
+          "check": {
+            "non_finite": "The scenario produces invalid prices.",
+            "non_positive": "The scenario takes the price to zero or below.",
+            "ohlc": "The scenario breaks the candles (high, low, open and close)."
+          },
+          "op": {
+            "event_or_source": "Splicing needs an event or a source.",
+            "k_or_target_vol": "Scaling volatility needs a multiplier or a target volatility.",
+            "phase_shift_grid": "The shift has to fall on the fine candles' grid.",
+            "recover_days_missing": "Recover needs the days to recover.",
+            "splice_window_missing": "The spliced event needs a window.",
+            "window_outside_data": "The scenario's window falls outside the data.",
+            "window_too_short": "The scenario's window is too short.",
+            "worst_bar_incoherent": "The worst candle cannot exceed the whole move.",
+            "zero_depth": "The move cannot be zero."
+          },
+          "placement": {
+            "date_missing": "The placement's date is missing.",
+            "date_out_of_range": "The date falls outside the history.",
+            "exposure_missing": "Placing by exposure needs the base backtest.",
+            "no_candidates": "There is nowhere to place the scenario.",
+            "no_room": "The scenario does not fit in the history.",
+            "vol_pctile_invalid": "The volatility percentile is not valid."
+          },
+          "splice": {
+            "event_unknown": "That event does not exist.",
+            "source_empty": "The event's source has no data in that window.",
+            "source_missing": "The event's data is missing: download it from Assets.",
+            "timeframe": "The event's source has another timeframe."
+          },
+          "sweep": {
+            "op_out_of_range": "The sweep points to an operation that does not exist.",
+            "param_unknown": "The sweep uses a parameter that operation does not have."
+          }
+        },
+        "panel": {
+          "title": "Market Monte Carlo",
+          "starting": "Starting: preparing the data and running the base backtest…",
+          "idle": "Start the run to see its progress by phase. The full analysis opens in the saved strategy and in the optimizations list.",
+          "elapsed": "Elapsed",
+          "paths": "Paths",
+          "failed": "Failed",
+          "family": "Running",
+          "upTo": "up to {{n}} paths",
+          "profitable": "Profitable",
+          "countOf": "{{done}} of {{total}}",
+          "p10": "ROI P10",
+          "p50": "ROI median",
+          "done": "Run finished. Open it in the saved strategy or in the optimizations list to see the analysis."
+        },
+        "phases": {
+          "identity": "Identity",
+          "perturbation": "Perturbation",
+          "stress": "Stress",
+          "breaking": "Breaking point",
+          "luck": "Luck"
+        },
+        "phaseHelp": {
+          "identity": "With zero noise, does it reproduce the original backtest?",
+          "perturbation": "Does it hold on similar histories?",
+          "stress": "Does it survive measured crises?",
+          "breaking": "What drop breaks your limit?",
+          "luck": "Is there an edge or is it luck?"
+        },
+        "families": {
+          "identity": "Identity check",
+          "identity_saved": "Saved backtest",
+          "identity_zero": "Zero noise",
+          "base": "Original",
+          "jitter_light": "Light noise",
+          "jitter_standard": "Standard noise",
+          "jitter_strong": "Strong noise",
+          "shifted": "Shifted candles",
+          "block": "Reordered blocks",
+          "breaking": "Breaking point",
+          "permutation": "Market permutation",
+          "pbo": "The optimization's candidates"
         }
       }
     }

@@ -37,7 +37,9 @@ The screen exposes the strategy's own parameters as UI controls (generated from 
 
 Where a saved strategy's parameters are swept and the survivors are tested for robustness. Takes a saved strategy, a dataset, a search space (a `{from, to, step, default}` range per parameter), a search method, an objective metric and a cycle budget; produces a run holding one **cycle** per candidate that passed the run's filters.
 
-On top of the search it can run three robustness tests — walk-forward (hold-out or rolling folds), Monte Carlo (resampling the trade sequence), and intrabar simulation (replaying each bar at a finer timeframe so take-profit and stop-loss fills are resolved rather than assumed).
+On top of the search it can run three robustness tests — walk-forward (hold-out or rolling folds), Trade Monte Carlo (resampling the trade sequence), and intrabar simulation (replaying each bar at a finer timeframe so take-profit and stop-loss fills are resolved rather than assumed).
+
+A fourth, the **Market Monte Carlo** (`robustness.price_paths`), runs alone on ONE saved strategy with its own parameters: it re-runs the strategy over hundreds of altered price histories (similar paths, crashes, shuffled markets) instead of perturbing the trades it already made.
 
 Configuring and starting are separate calls on purpose, so the user can review a multi-hour run before it launches. Everything that defines the run is settable; the machine settings (worker count, RAM ceiling) stay the user's unless there is a stated reason to override them.
 
