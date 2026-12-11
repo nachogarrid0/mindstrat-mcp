@@ -17,7 +17,7 @@ You need three things:
 Then, one command:
 
 ```bash
-claude mcp add mindstrat --scope user -- uvx --from git+https://github.com/nachogarrid0/mindstrat-mcp mindstrat-mcp
+claude mcp add mindstrat --scope user -- uvx --from git+https://github.com/MindStrat-AI/mindstrat-mcp mindstrat-mcp
 ```
 
 Restart Claude Code and check it connected with `/mcp`.

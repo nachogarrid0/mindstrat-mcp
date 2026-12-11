@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mindstrat-mcp"
-version = "0.3.0"
+version = "0.3.1"
 description = "Drive the MindStrat desktop trading app from Claude Code, and write strategies in its MSF format."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,6 +27,8 @@ mindstrat-mcp = "mindstrat_mcp.server:main"
 
 [project.urls]
 Homepage = "https://mindstrat.ai"
+Repository = "https://github.com/MindStrat-AI/mindstrat-mcp"
+Issues = "https://github.com/MindStrat-AI/mindstrat-mcp/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["mindstrat_mcp"]

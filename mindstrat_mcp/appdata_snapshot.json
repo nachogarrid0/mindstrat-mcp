@@ -1,5 +1,5 @@
 {
-  "_comment": "Generated — do not hand-edit. Run Internal_Workspace/mcp/build/generate_appdata_snapshot.py. Used only when the app's source is not reachable, i.e. on a machine that has the app but not the repo.",
+  "_comment": "Generated from the app's own source — do not hand-edit. Used only when the app's source is not reachable, i.e. on a machine that has the app but not the repo.",
   "search_methods": [
     "Annealing Thermal",
     "Brute Force",
